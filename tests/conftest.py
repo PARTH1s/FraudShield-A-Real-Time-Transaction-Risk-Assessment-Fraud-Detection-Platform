@@ -9,12 +9,10 @@ separate `<db>_test` database and Redis DB 15 so dev data is never touched.
 
 import os
 
-from sqlalchemy.engine import make_url
-
 # Must happen before anything imports app settings (they are cached at import time).
 os.environ.setdefault(
     "TEST_DATABASE_URL",
-    "postgresql+psycopg://frauduser:change-me@127.0.0.1:5433/fraudshield_test",
+    "postgresql://frauduser:change-me@127.0.0.1:5433/fraudshield_test",
 )
 os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 os.environ.setdefault("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
@@ -23,50 +21,56 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-that-is-long-enough")
 
 from collections.abc import Callable, Iterator  # noqa: E402
 
+import psycopg  # noqa: E402
 import pytest  # noqa: E402
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import create_engine, text  # noqa: E402
+from psycopg import sql  # noqa: E402
+from psycopg.conninfo import conninfo_to_dict, make_conninfo  # noqa: E402
 
-from app.db.database import SessionLocal, engine  # noqa: E402
+from app.db.database import close_pool, get_pool  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.user import Role  # noqa: E402
 from app.schemas.auth import RegisterRequest  # noqa: E402
 from app.services.auth_service import AuthService  # noqa: E402
 
+DATABASE_URL = os.environ["DATABASE_URL"]
+
 
 def _create_test_database(url: str) -> None:
-    target = make_url(url)
-    admin_engine = create_engine(target.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    with admin_engine.connect() as conn:
-        exists = conn.scalar(
-            text("SELECT 1 FROM pg_database WHERE datname = :name"),
-            {"name": target.database},
-        )
+    dbname = conninfo_to_dict(url)["dbname"]
+    with psycopg.connect(make_conninfo(url, dbname="postgres"), autocommit=True) as conn:
+        exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (dbname,)).fetchone()
         if not exists:
-            conn.execute(text(f'CREATE DATABASE "{target.database}"'))
-    admin_engine.dispose()
+            # Identifiers can't be bound parameters, so quote them safely with sql.Identifier.
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _database() -> Iterator[None]:
-    url = os.environ["DATABASE_URL"]
-    _create_test_database(url)
+    _create_test_database(DATABASE_URL)
 
     cfg = Config("alembic.ini")
-    cfg.set_main_option("sqlalchemy.url", url)
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")  # also proves the migrations apply cleanly
+    cfg.set_main_option("sqlalchemy.url", DATABASE_URL)
+    command.downgrade(cfg, "base")  # proves downgrade works...
+    command.upgrade(cfg, "head")  # ...and that the migrations apply cleanly
     yield
-    engine.dispose()
+    close_pool()
 
 
 @pytest.fixture(autouse=True)
 def _clean_tables() -> Iterator[None]:
     yield
-    with engine.begin() as conn:
-        conn.execute(text("TRUNCATE TABLE users RESTART IDENTITY CASCADE"))
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        conn.execute("TRUNCATE TABLE users RESTART IDENTITY CASCADE")
+
+
+@pytest.fixture
+def db() -> Iterator[psycopg.Connection]:
+    """A pooled connection for repository-level tests (committed on exit, like a request)."""
+    with get_pool().connection() as conn:
+        yield conn
 
 
 @pytest.fixture
@@ -84,8 +88,8 @@ def make_user() -> Callable[..., dict]:
         password: str = "correct-horse-battery",
         role: Role = Role.ANALYST,
     ) -> dict:
-        with SessionLocal() as db:
-            AuthService(db).register(
+        with get_pool().connection() as conn:
+            AuthService(conn).register(
                 RegisterRequest(email=email, full_name="Test User", password=password), role=role
             )
         return {"email": email, "password": password}
