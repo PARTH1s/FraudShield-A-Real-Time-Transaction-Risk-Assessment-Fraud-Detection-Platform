@@ -1,6 +1,6 @@
 from fastapi import APIRouter, status
 
-from app.api.dependencies import CurrentUser, DbSession
+from app.api.dependencies import CurrentUser, DbConn
 from app.schemas.auth import (
     LoginRequest,
     RefreshRequest,
@@ -14,19 +14,19 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-def register(body: RegisterRequest, db: DbSession) -> UserResponse:
+def register(body: RegisterRequest, db: DbConn) -> UserResponse:
     """Create an analyst account. Admins are created with `scripts/create_admin.py`."""
     user = AuthService(db).register(body)
     return UserResponse.model_validate(user)
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(body: LoginRequest, db: DbSession) -> TokenResponse:
+def login(body: LoginRequest, db: DbConn) -> TokenResponse:
     return AuthService(db).login(body.email, body.password)
 
 
 @router.post("/refresh", response_model=TokenResponse)
-def refresh(body: RefreshRequest, db: DbSession) -> TokenResponse:
+def refresh(body: RefreshRequest, db: DbConn) -> TokenResponse:
     return AuthService(db).refresh(body.refresh_token)
 
 

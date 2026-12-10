@@ -1,10 +1,10 @@
 from collections.abc import Callable
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
+from psycopg import Connection
 
 from app.core.exceptions import AuthenticationError, PermissionDeniedError
 from app.core.security import decode_token
@@ -12,13 +12,13 @@ from app.db.database import get_db
 from app.models.user import Role, User
 from app.repositories.user_repository import UserRepository
 
-DbSession = Annotated[Session, Depends(get_db)]
+DbConn = Annotated[Connection[dict[str, Any]], Depends(get_db)]
 
 _bearer = HTTPBearer(auto_error=False)
 
 
 def get_current_user(
-    db: DbSession,
+    db: DbConn,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> User:
     if credentials is None:
