@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     api_v1_prefix: str = "/api/v1"
 
-    database_url: str = "postgresql+psycopg://frauduser:change-me@127.0.0.1:5433/fraudshield"
+    database_url: str = "postgresql://frauduser:change-me@127.0.0.1:5433/fraudshield"
     redis_url: str = "redis://127.0.0.1:6379/0"
 
     jwt_secret_key: str = Field(min_length=16)
