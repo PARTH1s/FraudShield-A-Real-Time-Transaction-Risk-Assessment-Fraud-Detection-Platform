@@ -2,7 +2,7 @@
 
 **A real-time transaction risk assessment and fraud detection backend.**
 
-FastAPI · PostgreSQL · Redis · SQLAlchemy 2 · Alembic · Docker
+FastAPI · PostgreSQL (raw SQL, psycopg 3) · Redis · Alembic · Docker
 
 > 🚧 Work in progress. Built phase by phase. See the [roadmap](#roadmap) below.
 
@@ -17,7 +17,8 @@ and gives fraud analysts an alert and investigation workflow.
 ## Current status: Phase 1 (foundation)
 
 - FastAPI app with versioned API (`/api/v1`) and OpenAPI docs
-- PostgreSQL with SQLAlchemy 2.x and Alembic migrations
+- PostgreSQL with hand-written SQL (psycopg 3 + connection pool), no ORM
+- Alembic migrations written in raw SQL
 - Redis connection
 - JWT authentication (short-lived access token + refresh token)
 - Role-based access control: `ADMIN`, `ANALYST`
@@ -80,10 +81,10 @@ ruff check . && ruff format --check .
 app/
   api/            routes (thin: validate input, call a service, return a schema)
   core/           config, security (JWT, hashing), logging, error handling
-  db/             engine/session, Redis client, Alembic migrations
-  models/         SQLAlchemy models
+  db/             connection pool, Redis client, Alembic migrations
+  models/         plain dataclasses built from database rows (no ORM)
   schemas/        Pydantic request/response models
-  repositories/   database access only
+  repositories/   all SQL lives here (parameterized queries only)
   services/       business logic
 scripts/          admin and maintenance scripts
 tests/            unit and API tests
@@ -91,6 +92,15 @@ tests/            unit and API tests
 
 ## Design decisions
 
+- **Raw SQL, no ORM.** Every query is hand-written in `app/repositories/`. That keeps the SQL
+  visible, easy to `EXPLAIN ANALYZE`, and free of hidden ORM queries. Queries always use bound
+  parameters (`%(name)s`) and never f-strings, which rules out SQL injection.
+- **The database enforces the rules, not just the code.** There is a `CHECK` constraint on
+  `role`, a case-insensitive `UNIQUE` index on `lower(email)`, and ids are
+  `GENERATED ALWAYS AS IDENTITY`, so they can't be set by hand. Tests prove each of these.
+- **One pooled connection and one transaction per request.** The pool commits if the request
+  succeeds and rolls back on any error. Each connection is checked before use, so the API
+  recovers by itself after a Postgres restart.
 - **Routes contain no business logic.** Routes call services, and services use repositories.
   This keeps each layer easy to test on its own.
 - **The role is checked against the database on every request, not trusted from the token.**

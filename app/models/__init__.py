@@ -1,4 +1,5 @@
-# Import every model here so Alembic autogenerate can see them.
+"""Domain objects built from database rows. These are plain dataclasses, not ORM models."""
+
 from app.models.user import Role, User
 
 __all__ = ["Role", "User"]

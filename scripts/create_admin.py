@@ -8,7 +8,7 @@ Usage:
 import argparse
 import sys
 
-from app.db.database import SessionLocal
+from app.db.database import close_pool, get_pool
 from app.models.user import Role
 from app.repositories.user_repository import UserRepository
 from app.schemas.auth import RegisterRequest
@@ -22,18 +22,22 @@ def main() -> int:
     parser.add_argument("--password", required=True)
     args = parser.parse_args()
 
-    with SessionLocal() as db:
-        existing = UserRepository(db).get_by_email(args.email)
-        if existing:
-            existing.role = Role.ADMIN
-            db.commit()
-            print(f"Promoted existing user {existing.email} to ADMIN")
-            return 0
+    try:
+        # The pool's connection() block commits on success and rolls back on error.
+        with get_pool().connection() as conn:
+            users = UserRepository(conn)
+            existing = users.get_by_email(args.email)
+            if existing:
+                users.update_role(existing.id, Role.ADMIN)
+                print(f"Promoted existing user {existing.email} to ADMIN")
+                return 0
 
-        data = RegisterRequest(email=args.email, full_name=args.name, password=args.password)
-        user = AuthService(db).register(data, role=Role.ADMIN)
-        print(f"Created ADMIN user {user.email} (id={user.id})")
-    return 0
+            data = RegisterRequest(email=args.email, full_name=args.name, password=args.password)
+            user = AuthService(conn).register(data, role=Role.ADMIN)
+            print(f"Created ADMIN user {user.email} (id={user.id})")
+            return 0
+    finally:
+        close_pool()
 
 
 if __name__ == "__main__":

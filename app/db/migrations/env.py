@@ -1,30 +1,39 @@
+"""Alembic environment.
+
+We use Alembic only to version and apply migrations. Every migration is hand-written SQL
+run through `op.execute(...)`; there are no ORM models and no autogenerate.
+"""
+
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-import app.models  # noqa: F401  (registers all models on Base.metadata)
 from app.core.config import get_settings
-from app.db.database import Base
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Allow overriding the URL programmatically (used by tests), otherwise use app settings.
-if not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", get_settings().database_url)
 
-target_metadata = Base.metadata
+def _alembic_url(url: str) -> str:
+    """The app uses a plain `postgresql://` URL for psycopg. Alembic runs on SQLAlchemy,
+    which needs to be told to use the psycopg 3 driver."""
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url.removeprefix("postgresql://")
+    return url
+
+
+# Tests pass the URL in explicitly; otherwise use the app settings (DATABASE_URL).
+config.set_main_option(
+    "sqlalchemy.url",
+    _alembic_url(config.get_main_option("sqlalchemy.url") or get_settings().database_url),
+)
 
 
 def run_migrations_offline() -> None:
-    context.configure(
-        url=config.get_main_option("sqlalchemy.url"),
-        target_metadata=target_metadata,
-        literal_binds=True,
-        dialect_opts={"paramstyle": "named"},
-    )
+    """`alembic upgrade head --sql` prints the SQL instead of running it."""
+    context.configure(url=config.get_main_option("sqlalchemy.url"), literal_binds=True)
     with context.begin_transaction():
         context.run_migrations()
 
@@ -36,7 +45,7 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(connection=connection)
         with context.begin_transaction():
             context.run_migrations()
 

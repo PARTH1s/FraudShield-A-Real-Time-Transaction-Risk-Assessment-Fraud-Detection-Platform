@@ -1,28 +1,48 @@
-from collections.abc import Iterator
+"""PostgreSQL access with psycopg 3 and a connection pool. No ORM: all SQL is hand-written
+in `app/repositories/`."""
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from collections.abc import Iterator
+from typing import Any
+
+from psycopg import Connection
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 from app.core.config import get_settings
 
-
-class Base(DeclarativeBase):
-    pass
+_pool: ConnectionPool | None = None
 
 
-engine = create_engine(
-    get_settings().database_url,
-    pool_pre_ping=True,
-    pool_size=10,
-    max_overflow=20,
-)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+def get_pool() -> ConnectionPool:
+    """Create the pool lazily on first use, so importing this module never opens connections."""
+    global _pool
+    if _pool is None:
+        _pool = ConnectionPool(
+            conninfo=get_settings().database_url,
+            min_size=1,
+            max_size=20,
+            timeout=5,  # seconds to wait for a free connection before failing
+            kwargs={"row_factory": dict_row},  # rows come back as dicts
+            # Test each connection before handing it out, so a Postgres restart doesn't
+            # leave dead connections in the pool.
+            check=ConnectionPool.check_connection,
+            open=True,
+        )
+    return _pool
 
 
-def get_db() -> Iterator[Session]:
-    """FastAPI dependency: one session per request, always closed."""
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+def close_pool() -> None:
+    global _pool
+    if _pool is not None:
+        _pool.close()
+        _pool = None
+
+
+def get_db() -> Iterator[Connection[dict[str, Any]]]:
+    """FastAPI dependency: borrow one connection per request.
+
+    The pool's context manager commits if the request succeeds and rolls back if an
+    exception escapes, then returns the connection to the pool.
+    """
+    with get_pool().connection() as conn:
+        yield conn

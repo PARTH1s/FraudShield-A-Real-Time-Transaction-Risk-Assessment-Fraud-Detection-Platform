@@ -2,9 +2,8 @@ import logging
 
 from fastapi import APIRouter, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 
-from app.api.dependencies import DbSession
+from app.db.database import get_pool
 from app.db.redis import get_redis
 
 router = APIRouter(tags=["health"])
@@ -18,12 +17,15 @@ def liveness() -> dict[str, str]:
 
 
 @router.get("/health/ready")
-def readiness(db: DbSession) -> JSONResponse:
+def readiness() -> JSONResponse:
     """Ready to serve traffic only if PostgreSQL and Redis both respond."""
     checks: dict[str, str] = {}
 
+    # Borrow a connection here instead of using the get_db dependency, so that a database
+    # outage is reported as 503 "unavailable" instead of failing the whole request.
     try:
-        db.execute(text("SELECT 1"))
+        with get_pool().connection() as conn:
+            conn.execute("SELECT 1")
         checks["database"] = "ok"
     except Exception:
         logger.exception("Database health check failed")
