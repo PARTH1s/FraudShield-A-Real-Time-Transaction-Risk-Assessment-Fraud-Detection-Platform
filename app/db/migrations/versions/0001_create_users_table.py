@@ -5,9 +5,9 @@ Revises:
 Create Date: 2026-12-10
 
 """
+
 from collections.abc import Sequence
 
-import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0001"
@@ -17,28 +17,25 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.create_table(
-        "users",
-        sa.Column("id", sa.BigInteger(), sa.Identity(always=True), primary_key=True),
-        sa.Column("email", sa.String(length=255), nullable=False),
-        sa.Column("full_name", sa.String(length=120), nullable=False),
-        sa.Column("hashed_password", sa.String(length=255), nullable=False),
-        sa.Column(
-            "role",
-            sa.Enum("ADMIN", "ANALYST", name="user_role", native_enum=False, length=20),
-            nullable=False,
-        ),
-        sa.Column("is_active", sa.Boolean(), server_default=sa.true(), nullable=False),
-        sa.Column(
-            "created_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.func.now(),
-            nullable=False,
-        ),
+    op.execute(
+        """
+        CREATE TABLE users (
+            id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            email           VARCHAR(255) NOT NULL,
+            full_name       VARCHAR(120) NOT NULL,
+            hashed_password VARCHAR(255) NOT NULL,
+            role            VARCHAR(20)  NOT NULL DEFAULT 'ANALYST',
+            is_active       BOOLEAN      NOT NULL DEFAULT TRUE,
+            created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+
+            CONSTRAINT ck_users_role CHECK (role IN ('ADMIN', 'ANALYST'))
+        )
+        """
     )
-    op.create_index("ix_users_email", "users", ["email"], unique=True)
+    # Case-insensitive uniqueness: "A@x.com" and "a@x.com" are the same account.
+    # Also serves lookups that use WHERE lower(email) = lower(...).
+    op.execute("CREATE UNIQUE INDEX ux_users_email_lower ON users (lower(email))")
 
 
 def downgrade() -> None:
-    op.drop_index("ix_users_email", table_name="users")
-    op.drop_table("users")
+    op.execute("DROP TABLE IF EXISTS users")
