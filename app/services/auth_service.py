@@ -1,6 +1,8 @@
+from typing import Any
+
 import jwt
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from psycopg import Connection
+from psycopg.errors import UniqueViolation
 
 from app.core.config import get_settings
 from app.core.exceptions import AuthenticationError, ConflictError
@@ -11,23 +13,25 @@ from app.schemas.auth import RegisterRequest, TokenResponse
 
 
 class AuthService:
-    def __init__(self, db: Session):
-        self.db = db
-        self.users = UserRepository(db)
+    def __init__(self, conn: Connection[dict[str, Any]]):
+        self.conn = conn
+        self.users = UserRepository(conn)
 
     def register(self, data: RegisterRequest, role: Role = Role.ANALYST) -> User:
+        # Fast, friendly check first...
         if self.users.get_by_email(data.email):
             raise ConflictError("A user with this email already exists")
+        # ...but the unique index on lower(email) is what really guarantees no duplicates
+        # when two registrations for the same email arrive at the same moment.
         try:
-            user = self.users.create(
-                email=data.email,
-                full_name=data.full_name,
-                hashed_password=hash_password(data.password),
-                role=role,
-            )
-            self.db.commit()
-        except IntegrityError as exc:  # two registrations racing for the same email
-            self.db.rollback()
+            with self.conn.transaction():
+                user = self.users.create(
+                    email=data.email,
+                    full_name=data.full_name,
+                    hashed_password=hash_password(data.password),
+                    role=role,
+                )
+        except UniqueViolation as exc:
             raise ConflictError("A user with this email already exists") from exc
         return user
 
