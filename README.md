@@ -14,8 +14,13 @@ FraudShield receives payment transactions, scores their fraud risk in real time 
 rule engine plus a machine-learning model, explains *why* a transaction got its score,
 and gives fraud analysts an alert and investigation workflow.
 
-## Current status: Phase 1 (foundation)
+## Current status: Phase 2 (transactions)
 
+- Transaction ingestion with **`Idempotency-Key`** support. Retries never create duplicates,
+  even with 100 identical requests at the same moment (this is tested).
+- Customers and merchants are created automatically the first time a transaction mentions them
+- Transaction list with filters and pagination, customer history, and lookup by id
+- Money stored as `NUMERIC(14,2)` and returned as an exact string (`"85000.00"`), never a float
 - FastAPI app with versioned API (`/api/v1`) and OpenAPI docs
 - PostgreSQL with hand-written SQL (psycopg 3 + connection pool), no ORM
 - Alembic migrations written in raw SQL
@@ -56,6 +61,36 @@ docker compose run --rm api python -m scripts.create_admin \
 | POST   | `/api/v1/auth/refresh`  | none        | Exchange refresh for new tokens |
 | GET    | `/api/v1/auth/me`       | any user    | Current user                    |
 | GET    | `/api/v1/users`         | ADMIN       | List users (paginated)          |
+| POST   | `/api/v1/transactions`  | any user    | Submit a transaction (needs `Idempotency-Key`) |
+| GET    | `/api/v1/transactions`  | any user    | List, newest first. Filters: `status`, `customer_id`, `merchant_id`, `created_from`, `created_to` |
+| GET    | `/api/v1/transactions/{transaction_id}` | any user | One transaction |
+| GET    | `/api/v1/transactions/customer/{customer_id}` | any user | A customer's history |
+
+### Submitting a transaction
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/transactions \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: pay-7f3c9a" \
+  -H "Content-Type: application/json" \
+  -d '{
+        "transaction_id": "c1209e21-3d85-4bc9-9fa1-17b62a2d1001",
+        "customer_id": "USER501",
+        "merchant_id": "MERCHANT101",
+        "amount": "85000.00",
+        "currency": "INR",
+        "device_id": "DEVICE501",
+        "ip_address": "103.21.45.10",
+        "country": "IN"
+      }'
+```
+
+| What happens | Response |
+| --- | --- |
+| New key | `201 Created` |
+| Same key, same body (a retry) | `200 OK` with the original transaction and `Idempotent-Replayed: true` |
+| Same key, different body | `409` with `IDEMPOTENCY_KEY_REUSED` |
+| New key, but a `transaction_id` that already exists | `409` with `DUPLICATE_TRANSACTION` |
 
 Errors use one shape:
 
@@ -115,10 +150,37 @@ tests/            unit and API tests
 - **Duplicate emails are prevented by a unique index in the database.** The service also checks
   first, but two registrations arriving at the same time are still caught by the database.
 
+### How idempotency works
+
+1. **Fingerprint the request.** The normalized body is hashed with SHA-256 and stored with the
+   key, so `85000`, `85000.0` and `85000.00` count as the same request.
+2. **Fast path for retries.** If the key already exists, answer from the database without
+   writing anything. The response is `200` if the body matches and `409` if it doesn't.
+3. **Insert with `ON CONFLICT DO NOTHING`.** `idempotency_key` and `transaction_id` are both
+   `UNIQUE`. If two identical requests race, Postgres makes the second insert wait for the
+   first to commit, and then it does nothing. The second request then reads the committed
+   row and replays it.
+4. **No check-then-insert in application code.** The database constraint is the only thing
+   that decides, which is why the 100-thread concurrency test always ends with exactly one row.
+
+Customers and merchants are created with the same pattern (`INSERT ... ON CONFLICT DO NOTHING`,
+then `SELECT`). It never locks an existing row, so many transactions for the same customer
+don't queue behind each other.
+
+### Indexes and why each exists
+
+| Index | Query it serves |
+| --- | --- |
+| `(customer_id, created_at DESC)` | Customer history, and velocity features in Phase 3 |
+| `(merchant_id, created_at DESC)` | Merchant views |
+| `(device_id, created_at DESC) WHERE device_id IS NOT NULL` | "Has this device been seen?" (partial index: skips rows with no device) |
+| `(created_at DESC)` | Newest-first transaction list |
+| `UNIQUE (idempotency_key)`, `UNIQUE (transaction_id)` | Idempotency and duplicate protection |
+
 ## Roadmap
 
 - [x] **Phase 1:** Foundation (Docker, DB, migrations, JWT auth, RBAC)
-- [ ] **Phase 2:** Transaction ingestion with idempotency keys
+- [x] **Phase 2:** Transaction ingestion with idempotency keys
 - [ ] **Phase 3:** Redis feature extraction and rule engine
 - [ ] **Phase 4:** ML risk model (training, evaluation, inference)
 - [ ] **Phase 5:** Async fraud alerts with Celery and an investigation workflow

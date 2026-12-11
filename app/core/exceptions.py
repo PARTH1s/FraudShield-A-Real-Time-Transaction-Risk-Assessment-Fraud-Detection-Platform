@@ -8,9 +8,11 @@ class AppError(Exception):
     status_code = status.HTTP_400_BAD_REQUEST
     code = "BAD_REQUEST"
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, code: str | None = None):
         super().__init__(message)
         self.message = message
+        if code is not None:
+            self.code = code  # a more specific machine-readable code, e.g. IDEMPOTENCY_KEY_REUSED
 
 
 class NotFoundError(AppError):

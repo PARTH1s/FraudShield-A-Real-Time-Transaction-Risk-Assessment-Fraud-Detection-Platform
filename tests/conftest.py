@@ -63,7 +63,9 @@ def _database() -> Iterator[None]:
 def _clean_tables() -> Iterator[None]:
     yield
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
-        conn.execute("TRUNCATE TABLE users RESTART IDENTITY CASCADE")
+        conn.execute(
+            "TRUNCATE TABLE transactions, customers, merchants, users RESTART IDENTITY CASCADE"
+        )
 
 
 @pytest.fixture
