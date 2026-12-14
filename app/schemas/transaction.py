@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, field_validator
 
 from app.models.transaction import TransactionStatus
+from app.schemas.assessment import RiskResponse
 
 ExternalId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-.:]+$")]
 
@@ -66,6 +67,12 @@ class TransactionResponse(BaseModel):
     country: str | None
     status: TransactionStatus
     created_at: datetime
+
+
+class TransactionSubmitResponse(TransactionResponse):
+    """The transaction together with its risk decision."""
+
+    risk: RiskResponse | None
 
 
 T = TypeVar("T")

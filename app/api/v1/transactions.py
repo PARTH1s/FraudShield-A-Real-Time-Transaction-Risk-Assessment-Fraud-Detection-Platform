@@ -7,7 +7,13 @@ from fastapi import APIRouter, Header, Query, Response, status
 from app.api.dependencies import CurrentUser, DbConn
 from app.models.transaction import TransactionStatus
 from app.repositories.transaction_repository import TransactionFilters
-from app.schemas.transaction import Page, TransactionCreate, TransactionResponse
+from app.schemas.assessment import RiskResponse
+from app.schemas.transaction import (
+    Page,
+    TransactionCreate,
+    TransactionResponse,
+    TransactionSubmitResponse,
+)
 from app.services.transaction_service import TransactionService
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -28,7 +34,7 @@ PageSize = Annotated[int, Query(ge=1, le=100)]
 
 @router.post(
     "",
-    response_model=TransactionResponse,
+    response_model=TransactionSubmitResponse,
     status_code=status.HTTP_201_CREATED,
     responses={
         200: {"description": "Replay: this Idempotency-Key was already processed"},
@@ -41,15 +47,18 @@ def submit_transaction(
     response: Response,
     user: CurrentUser,
     db: DbConn,
-) -> TransactionResponse:
-    """Submit a transaction. Safe to retry with the same `Idempotency-Key`."""
+) -> TransactionSubmitResponse:
+    """Submit a transaction and get its risk decision. Safe to retry with the same key."""
     result = TransactionService(db).submit(
         body, idempotency_key=idempotency_key, submitted_by=user.id
     )
     if not result.created:
         response.status_code = status.HTTP_200_OK
         response.headers["Idempotent-Replayed"] = "true"
-    return TransactionResponse.model_validate(result.transaction)
+    return TransactionSubmitResponse(
+        **TransactionResponse.model_validate(result.transaction).model_dump(),
+        risk=RiskResponse.from_assessment(result.assessment) if result.assessment else None,
+    )
 
 
 @router.get("", response_model=Page[TransactionResponse])
@@ -104,3 +113,9 @@ def customer_history(
 @router.get("/{transaction_id}", response_model=TransactionResponse)
 def get_transaction(transaction_id: UUID, _: CurrentUser, db: DbConn) -> TransactionResponse:
     return TransactionResponse.model_validate(TransactionService(db).get(transaction_id))
+
+
+@router.get("/{transaction_id}/risk", response_model=RiskResponse)
+def get_transaction_risk(transaction_id: UUID, _: CurrentUser, db: DbConn) -> RiskResponse:
+    """The stored risk assessment: score, decision, and which rules triggered and why."""
+    return RiskResponse.from_assessment(TransactionService(db).get_risk(transaction_id))

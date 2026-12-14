@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +21,23 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
+
+    # Fraud rules. Demo values, not a real fraud policy; tune them against labelled data.
+    risk_review_threshold: int = Field(default=30, ge=0, le=100)
+    risk_flag_threshold: int = Field(default=70, ge=0, le=100)
+    rule_high_amount_score: int = Field(default=25, ge=0, le=100)
+    rule_high_amount_multiplier: int = Field(default=5, ge=1)
+    rule_high_amount_min_history: int = Field(default=5, ge=1)
+    rule_high_velocity_score: int = Field(default=25, ge=0, le=100)
+    rule_high_velocity_max_5m: int = Field(default=10, ge=1)
+    rule_new_device_score: int = Field(default=15, ge=0, le=100)
+    rule_new_country_score: int = Field(default=20, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _thresholds_in_order(self) -> "Settings":
+        if self.risk_review_threshold >= self.risk_flag_threshold:
+            raise ValueError("RISK_REVIEW_THRESHOLD must be lower than RISK_FLAG_THRESHOLD")
+        return self
 
 
 @lru_cache
