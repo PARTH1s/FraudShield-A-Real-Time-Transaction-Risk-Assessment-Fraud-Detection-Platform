@@ -95,6 +95,12 @@ class TransactionRepository:
         ).fetchone()
         return int(row["id"]) if row else None
 
+    def update_status(self, pk: int, status: TransactionStatus) -> None:
+        self.conn.execute(
+            "UPDATE transactions SET status = %(status)s WHERE id = %(id)s",
+            {"id": pk, "status": status.value},
+        )
+
     def get_by_id(self, pk: int) -> Transaction | None:
         return self._one(sql.SQL("WHERE t.id = %(v)s"), pk)
 
