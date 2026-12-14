@@ -46,7 +46,7 @@ def test_submit_creates_transaction(client: TestClient, headers) -> None:
     assert data["merchant_id"] == "MERCHANT101"
     assert data["amount"] == "85000.00"  # exact decimal, as a string
     assert data["ip_address"] == "103.21.45.10"
-    assert data["status"] == "RECEIVED"
+    assert data["status"] == "APPROVED"  # first payment: nothing suspicious
     assert "Idempotent-Replayed" not in resp.headers
 
 
@@ -166,7 +166,7 @@ def test_list_filters(client: TestClient, headers) -> None:
     assert count(customer_id="ALICE") == 2
     assert count(merchant_id="SHOP1") == 2
     assert count(customer_id="ALICE", merchant_id="SHOP1") == 1
-    assert count(status="RECEIVED") == 3
+    assert count(status="APPROVED") == 3
     assert count(status="FLAGGED") == 0
     assert count(created_from="2100-01-01T00:00:00Z") == 0
 

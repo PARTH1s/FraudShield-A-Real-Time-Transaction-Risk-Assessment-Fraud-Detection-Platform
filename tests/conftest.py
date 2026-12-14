@@ -30,6 +30,7 @@ from psycopg import sql  # noqa: E402
 from psycopg.conninfo import conninfo_to_dict, make_conninfo  # noqa: E402
 
 from app.db.database import close_pool, get_pool  # noqa: E402
+from app.db.redis import get_redis, redis_breaker  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.user import Role  # noqa: E402
 from app.schemas.auth import RegisterRequest  # noqa: E402
@@ -66,6 +67,13 @@ def _clean_tables() -> Iterator[None]:
         conn.execute(
             "TRUNCATE TABLE transactions, customers, merchants, users RESTART IDENTITY CASCADE"
         )
+
+
+@pytest.fixture(autouse=True)
+def _clean_redis() -> Iterator[None]:
+    yield
+    get_redis().flushdb()  # only the test database (TEST_REDIS_URL, db 15)
+    redis_breaker.reset()
 
 
 @pytest.fixture
