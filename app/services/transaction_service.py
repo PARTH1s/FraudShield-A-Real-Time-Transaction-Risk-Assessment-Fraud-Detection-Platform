@@ -1,21 +1,37 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
+from redis import Redis
 
+from app.core.config import get_settings
 from app.core.exceptions import ConflictError, NotFoundError
-from app.models.transaction import Transaction
+from app.db.redis import get_redis
+from app.models.assessment import Assessment, Decision
+from app.models.transaction import Transaction, TransactionStatus
+from app.repositories.assessment_repository import AssessmentRepository
+from app.repositories.feature_repository import FeatureRepository
 from app.repositories.party_repository import CustomerRepository, MerchantRepository
 from app.repositories.transaction_repository import TransactionFilters, TransactionRepository
 from app.schemas.transaction import TransactionCreate
+from app.services.feature_service import FeatureRequest, FeatureService
+from app.services.risk_service import RiskService
+
+STATUS_FOR_DECISION = {
+    Decision.APPROVE: TransactionStatus.APPROVED,
+    Decision.REVIEW: TransactionStatus.UNDER_REVIEW,
+    Decision.FLAG: TransactionStatus.FLAGGED,
+}
 
 
 @dataclass(slots=True)
 class SubmitResult:
     transaction: Transaction
+    assessment: Assessment | None  # None only for transactions older than the fraud engine
     created: bool  # False means this was a replay of an earlier identical request
 
 
@@ -30,8 +46,12 @@ def request_fingerprint(body: TransactionCreate) -> str:
 
 
 class TransactionService:
-    def __init__(self, conn: Connection[dict[str, Any]]):
+    def __init__(self, conn: Connection[dict[str, Any]], redis: Redis | None = None):
         self.conn = conn
+        self.assessments = AssessmentRepository(conn)
+        self.feature_rows = FeatureRepository(conn)
+        self.features = FeatureService(conn, redis if redis is not None else get_redis())
+        self.risk = RiskService(get_settings())
         self.transactions = TransactionRepository(conn)
         self.customers = CustomerRepository(conn)
         self.merchants = MerchantRepository(conn)
@@ -49,25 +69,22 @@ class TransactionService:
 
         # 2. Insert. The unique constraints, not the check above, are what guarantee no
         #    duplicates when many identical requests arrive at the same moment.
-        with self.conn.transaction():
-            new_id = self.transactions.insert_if_new(
-                transaction_id=body.transaction_id,
-                idempotency_key=idempotency_key,
-                request_hash=fingerprint,
-                customer_pk=self.customers.get_or_create(body.customer_id),
-                merchant_pk=self.merchants.get_or_create(body.merchant_id),
-                submitted_by=submitted_by,
-                amount=body.amount,
-                currency=body.currency,
-                device_id=body.device_id,
-                ip_address=str(body.ip_address) if body.ip_address else None,
-                country=body.country,
-            )
-
+        customer_pk = self.customers.get_or_create(body.customer_id)
+        new_id = self.transactions.insert_if_new(
+            transaction_id=body.transaction_id,
+            idempotency_key=idempotency_key,
+            request_hash=fingerprint,
+            customer_pk=customer_pk,
+            merchant_pk=self.merchants.get_or_create(body.merchant_id),
+            submitted_by=submitted_by,
+            amount=body.amount,
+            currency=body.currency,
+            device_id=body.device_id,
+            ip_address=str(body.ip_address) if body.ip_address else None,
+            country=body.country,
+        )
         if new_id is not None:
-            created = self.transactions.get_by_id(new_id)
-            assert created is not None
-            return SubmitResult(created, created=True)
+            return self._score_and_commit(new_id, customer_pk, body)
 
         # 3. The insert did nothing, so we lost a race or hit a unique column. Find out which.
         existing = self.transactions.get_by_idempotency_key(idempotency_key)
@@ -78,6 +95,40 @@ class TransactionService:
             "Idempotency-Key",
             code="DUPLICATE_TRANSACTION",
         )
+
+    def _score_and_commit(self, pk: int, customer_pk: int, body: TransactionCreate) -> SubmitResult:
+        """Score the new transaction and commit it together with its assessment.
+
+        One database transaction covers everything, so there is never a stored transaction
+        without a decision: either all of it is saved or none of it is.
+        """
+        request = FeatureRequest(
+            transaction_pk=pk,
+            transaction_id=str(body.transaction_id),
+            customer_pk=customer_pk,
+            currency=body.currency,
+            device_id=body.device_id,
+            country=body.country,
+            now=datetime.now(UTC),
+        )
+        features = self.features.extract(request)
+        self.feature_rows.save(pk, features)
+        assessment = self.assessments.create(pk, self.risk.assess(features, body.amount))
+        self.transactions.update_status(pk, STATUS_FOR_DECISION[assessment.decision])
+        created = self.transactions.get_by_id(pk)
+        assert created is not None
+        self.conn.commit()
+
+        # A flagged device or country must not become "known".
+        if assessment.decision is not Decision.FLAG:
+            self.features.remember(request)
+        return SubmitResult(created, assessment, created=True)
+
+    def get_risk(self, transaction_id: UUID) -> Assessment:
+        assessment = self.assessments.get_by_transaction(self.get(transaction_id).id)
+        if assessment is None:
+            raise NotFoundError("This transaction has no risk assessment")
+        return assessment
 
     def get(self, transaction_id: UUID) -> Transaction:
         txn = self.transactions.get_by_transaction_id(transaction_id)
@@ -90,11 +141,11 @@ class TransactionService:
         rows = self.transactions.list(filters, offset=(page - 1) * size, limit=size + 1)
         return rows[:size], len(rows) > size
 
-    @staticmethod
-    def _replay(existing: Transaction, fingerprint: str) -> SubmitResult:
+    def _replay(self, existing: Transaction, fingerprint: str) -> SubmitResult:
         if existing.request_hash != fingerprint:
             raise ConflictError(
                 "This Idempotency-Key was already used for a different request",
                 code="IDEMPOTENCY_KEY_REUSED",
             )
-        return SubmitResult(existing, created=False)
+        assessment = self.assessments.get_by_transaction(existing.id)
+        return SubmitResult(existing, assessment, created=False)
