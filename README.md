@@ -14,8 +14,11 @@ FraudShield receives payment transactions, scores their fraud risk in real time 
 rule engine plus a machine-learning model, explains *why* a transaction got its score,
 and gives fraud analysts an alert and investigation workflow.
 
-## Current status: Phase 2 (transactions)
+## Current status: Phase 3 (rule-based fraud scoring)
 
+- Every transaction gets a **risk score (0-100), a decision and the reasons** in the same response
+- Customer behaviour features from **Redis**, with an automatic **PostgreSQL fallback** that is
+  always marked as `degraded`, never hidden
 - Transaction ingestion with **`Idempotency-Key`** support. Retries never create duplicates,
   even with 100 identical requests at the same moment (this is tested).
 - Customers and merchants are created automatically the first time a transaction mentions them
@@ -64,6 +67,7 @@ docker compose run --rm api python -m scripts.create_admin \
 | POST   | `/api/v1/transactions`  | any user    | Submit a transaction (needs `Idempotency-Key`) |
 | GET    | `/api/v1/transactions`  | any user    | List, newest first. Filters: `status`, `customer_id`, `merchant_id`, `created_from`, `created_to` |
 | GET    | `/api/v1/transactions/{transaction_id}` | any user | One transaction |
+| GET    | `/api/v1/transactions/{transaction_id}/risk` | any user | Stored risk assessment with explanations |
 | GET    | `/api/v1/transactions/customer/{customer_id}` | any user | A customer's history |
 
 ### Submitting a transaction
@@ -116,6 +120,7 @@ ruff check . && ruff format --check .
 app/
   api/            routes (thin: validate input, call a service, return a schema)
   core/           config, security (JWT, hashing), logging, error handling
+  fraud_engine/   rules and scoring (pure Python, no I/O)
   db/             connection pool, Redis client, Alembic migrations
   models/         plain dataclasses built from database rows (no ORM)
   schemas/        Pydantic request/response models
@@ -167,6 +172,53 @@ Customers and merchants are created with the same pattern (`INSERT ... ON CONFLI
 then `SELECT`). It never locks an existing row, so many transactions for the same customer
 don't queue behind each other.
 
+## How fraud scoring works
+
+| Rule | Triggers when | Points |
+| --- | --- | --- |
+| `HIGH_AMOUNT` | Amount is more than 5x the customer's 30-day average in that currency (needs 5+ earlier payments) | 25 |
+| `HIGH_VELOCITY` | More than 10 transactions in 5 minutes | 25 |
+| `NEW_COUNTRY` | Customer has paid from other countries, but never this one | 20 |
+| `NEW_DEVICE` | Customer has used other devices, but never this one | 15 |
+
+The points are added up: **0-29 `APPROVE`, 30-69 `REVIEW`, 70-100 `FLAG`**. Rules only add up to
+85 today; Phase 4 combines them with an ML score. Weights and thresholds are settings. They are
+demo values, not a calibrated fraud policy, and one rule on its own is never enough for a review.
+
+```json
+"risk": {
+  "risk_score": 35.0,
+  "risk_level": "MEDIUM",
+  "decision": "REVIEW",
+  "reasons": ["NEW_DEVICE", "NEW_COUNTRY"],
+  "explanations": [
+    {"rule": "NEW_DEVICE", "contribution": 15.0, "reason": "Device not previously used by this customer"},
+    {"rule": "NEW_COUNTRY", "contribution": 20.0, "reason": "Country not previously used by this customer"}
+  ],
+  "degraded": false
+}
+```
+
+### Design notes
+
+- **Velocity uses a Redis sorted set** (transaction id -> time). Adding the transaction and
+  counting the windows is one atomic `MULTI`, so a burst of parallel requests can't slip under the
+  limit. A test sends 50 at once and checks that exactly the right number trigger.
+- **PostgreSQL is the source of truth, Redis is a cache.** A customer missing from Redis is
+  loaded from PostgreSQL on demand.
+- **Redis outage:** features come from PostgreSQL and the assessment is stored with
+  `degraded = true`. A small circuit breaker skips Redis for 5 seconds after a failure, so
+  requests don't each wait for a timeout.
+- **After an outage, old Redis data is not trusted.** It missed the transactions made meanwhile,
+  so an epoch counter is bumped and every customer is reloaded.
+- **The transaction, its features and its assessment are committed together.** A transaction is
+  never stored without a decision.
+- **Flagged transactions don't teach the system.** Their device, country and amount are not
+  treated as the customer's normal behaviour.
+
+Known limits: while Redis is down, velocity counts only committed transactions, so a parallel
+burst can be under-counted. Failed-payment signals aren't used because the API doesn't receive them.
+
 ### Indexes and why each exists
 
 | Index | Query it serves |
@@ -181,7 +233,7 @@ don't queue behind each other.
 
 - [x] **Phase 1:** Foundation (Docker, DB, migrations, JWT auth, RBAC)
 - [x] **Phase 2:** Transaction ingestion with idempotency keys
-- [ ] **Phase 3:** Redis feature extraction and rule engine
+- [x] **Phase 3:** Redis feature extraction and rule engine
 - [ ] **Phase 4:** ML risk model (training, evaluation, inference)
 - [ ] **Phase 5:** Async fraud alerts with Celery and an investigation workflow
 - [ ] **Phase 6:** Load testing, query optimization, CI
