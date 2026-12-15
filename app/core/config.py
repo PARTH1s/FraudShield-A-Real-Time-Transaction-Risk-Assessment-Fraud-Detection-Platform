@@ -33,10 +33,17 @@ class Settings(BaseSettings):
     rule_new_device_score: int = Field(default=15, ge=0, le=100)
     rule_new_country_score: int = Field(default=20, ge=0, le=100)
 
+    # Final score = rule_weight * rule score + ml_weight * (ML probability * 100)
+    risk_rule_weight: float = Field(default=0.4, ge=0, le=1)
+    risk_ml_weight: float = Field(default=0.6, ge=0, le=1)
+    model_path: str = "app/ml/artifacts/fraud-model-v1.0.0.joblib"
+
     @model_validator(mode="after")
     def _thresholds_in_order(self) -> "Settings":
         if self.risk_review_threshold >= self.risk_flag_threshold:
             raise ValueError("RISK_REVIEW_THRESHOLD must be lower than RISK_FLAG_THRESHOLD")
+        if abs(self.risk_rule_weight + self.risk_ml_weight - 1) > 1e-9:
+            raise ValueError("RISK_RULE_WEIGHT and RISK_ML_WEIGHT must add up to 1")
         return self
 
 

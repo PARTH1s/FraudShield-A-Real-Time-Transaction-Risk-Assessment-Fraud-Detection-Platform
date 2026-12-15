@@ -3,6 +3,7 @@
 from app.models.assessment import (
     Assessment,
     Decision,
+    Explanation,
     Features,
     FeatureSource,
     RiskLevel,
@@ -14,6 +15,7 @@ from app.models.user import Role, User
 __all__ = [
     "Assessment",
     "Decision",
+    "Explanation",
     "FeatureSource",
     "Features",
     "RiskLevel",

@@ -11,6 +11,7 @@ from redis import Redis
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError, NotFoundError
 from app.db.redis import get_redis
+from app.ml.predict import get_model
 from app.models.assessment import Assessment, Decision
 from app.models.transaction import Transaction, TransactionStatus
 from app.repositories.assessment_repository import AssessmentRepository
@@ -51,7 +52,7 @@ class TransactionService:
         self.assessments = AssessmentRepository(conn)
         self.feature_rows = FeatureRepository(conn)
         self.features = FeatureService(conn, redis if redis is not None else get_redis())
-        self.risk = RiskService(get_settings())
+        self.risk = RiskService(get_settings(), get_model())
         self.transactions = TransactionRepository(conn)
         self.customers = CustomerRepository(conn)
         self.merchants = MerchantRepository(conn)
@@ -113,7 +114,9 @@ class TransactionService:
         )
         features = self.features.extract(request)
         self.feature_rows.save(pk, features)
-        assessment = self.assessments.create(pk, self.risk.assess(features, body.amount))
+        assessment = self.assessments.create(
+            pk, self.risk.assess(features, body.amount, request.now)
+        )
         self.transactions.update_status(pk, STATUS_FOR_DECISION[assessment.decision])
         created = self.transactions.get_by_id(pk)
         assert created is not None
