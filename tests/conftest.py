@@ -18,6 +18,10 @@ os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 os.environ.setdefault("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 os.environ["REDIS_URL"] = os.environ["TEST_REDIS_URL"]
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-that-is-long-enough")
+# Most tests check rule behaviour, so by default the model is scored and stored but adds 0
+# to the final score. Tests of the blend build their own settings.
+os.environ.setdefault("RISK_RULE_WEIGHT", "1.0")
+os.environ.setdefault("RISK_ML_WEIGHT", "0.0")
 
 from collections.abc import Callable, Iterator  # noqa: E402
 

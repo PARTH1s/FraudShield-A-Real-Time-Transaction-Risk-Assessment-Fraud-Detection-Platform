@@ -71,3 +71,23 @@ def test_transaction_without_assessment(client: TestClient, auth_header) -> None
     replay = _submit(client, headers, key="old", transaction_id=txn_id)
     assert replay.status_code == 200
     assert replay.json()["risk"] is None
+
+
+def test_model_performance(client: TestClient, auth_header) -> None:
+    headers = auth_header()
+    _submit(client, headers)
+    resp = client.get("/api/v1/analytics/model-performance", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["version"] == "1.0.0"
+    assert body["metrics"]["test"]["model"]["pr_auc"] > 0
+    [live] = body["live_decisions"]
+    assert (live["decision"], live["count"]) == ("APPROVE", 1)
+    assert isinstance(live["avg_ml_score"], float)
+
+
+def test_submit_includes_model_score(client: TestClient, auth_header) -> None:
+    risk = _submit(client, auth_header()).json()["risk"]
+    assert risk["model_version"] == "1.0.0"
+    assert 0 <= risk["ml_score"] <= 100
+    assert risk["degraded"] is False

@@ -1,0 +1,189 @@
+{
+  "version": "1.0.0",
+  "algorithm": "HistGradientBoostingClassifier",
+  "params": {
+    "learning_rate": 0.05,
+    "max_iter": 150,
+    "max_leaf_nodes": 31
+  },
+  "feature_names": [
+    "log_amount",
+    "amount_to_avg_30d",
+    "amount_to_max_30d",
+    "has_history",
+    "log_history_count_30d",
+    "txn_count_1m",
+    "txn_count_5m",
+    "txn_count_1h",
+    "is_new_device",
+    "is_new_country",
+    "hour_of_day_utc"
+  ],
+  "sklearn_version": "1.10.0",
+  "artifact_sha256": "418dbfcde60251cbf0a1cf7ff5e37d671a42a4e1d9998584640b627338834558",
+  "trained_at": "2026-12-15T06:38:51+00:00",
+  "dataset": {
+    "rows": 273536,
+    "fraud_rate": 0.00602,
+    "train_until": "2026-09-04 05:19:04.446428+00:00",
+    "test_from": "2026-09-16 12:41:07.287047+00:00",
+    "test_rows": 41031,
+    "test_frauds": 238
+  },
+  "permutation_importance": {
+    "amount_to_avg_30d": 0.5282,
+    "txn_count_5m": 0.4,
+    "log_amount": 0.1665,
+    "log_history_count_30d": 0.1388,
+    "txn_count_1h": 0.0893,
+    "amount_to_max_30d": 0.0608,
+    "is_new_device": 0.0511,
+    "hour_of_day_utc": 0.0446,
+    "txn_count_1m": 0.0132,
+    "is_new_country": 0.0051,
+    "has_history": 0.0
+  },
+  "metrics": {
+    "test": {
+      "model": {
+        "pr_auc": 0.7999,
+        "roc_auc": 0.9908,
+        "brier": 0.00215,
+        "mean_predicted": 0.00471,
+        "actual_rate": 0.0058
+      },
+      "rules_only": {
+        "pr_auc": 0.1153,
+        "roc_auc": 0.6372
+      },
+      "isolation_forest": {
+        "pr_auc": 0.428,
+        "roc_auc": 0.9591
+      },
+      "combined": {
+        "pr_auc": 0.7537,
+        "roc_auc": 0.9882
+      }
+    },
+    "decisions": {
+      "weights": {
+        "rule": 0.4,
+        "ml": 0.6
+      },
+      "review_or_flag": {
+        "precision": 0.9096,
+        "recall": 0.6345,
+        "f1": 0.7475,
+        "alert_rate": 0.004
+      },
+      "flag": {
+        "precision": 1.0,
+        "recall": 0.0546,
+        "f1": 0.1036,
+        "alert_rate": 0.0003
+      },
+      "share": {
+        "APPROVE": 0.996,
+        "REVIEW": 0.0037,
+        "FLAG": 0.0003
+      },
+      "caught_by_fraud_type": {
+        "card_testing": 0.786,
+        "subtle": 0.07,
+        "takeover": 0.829
+      }
+    },
+    "validation": {
+      "param_search": [
+        {
+          "learning_rate": 0.05,
+          "max_iter": 150,
+          "max_leaf_nodes": 15,
+          "pr_auc": 0.7883,
+          "roc_auc": 0.9888
+        },
+        {
+          "learning_rate": 0.05,
+          "max_iter": 150,
+          "max_leaf_nodes": 31,
+          "pr_auc": 0.794,
+          "roc_auc": 0.9885
+        },
+        {
+          "learning_rate": 0.05,
+          "max_iter": 300,
+          "max_leaf_nodes": 15,
+          "pr_auc": 0.7917,
+          "roc_auc": 0.9899
+        },
+        {
+          "learning_rate": 0.05,
+          "max_iter": 300,
+          "max_leaf_nodes": 31,
+          "pr_auc": 0.7925,
+          "roc_auc": 0.9891
+        },
+        {
+          "learning_rate": 0.1,
+          "max_iter": 150,
+          "max_leaf_nodes": 15,
+          "pr_auc": 0.7816,
+          "roc_auc": 0.99
+        },
+        {
+          "learning_rate": 0.1,
+          "max_iter": 150,
+          "max_leaf_nodes": 31,
+          "pr_auc": 0.7782,
+          "roc_auc": 0.9894
+        },
+        {
+          "learning_rate": 0.1,
+          "max_iter": 300,
+          "max_leaf_nodes": 15,
+          "pr_auc": 0.7824,
+          "roc_auc": 0.9898
+        },
+        {
+          "learning_rate": 0.1,
+          "max_iter": 300,
+          "max_leaf_nodes": 31,
+          "pr_auc": 0.7731,
+          "roc_auc": 0.9888
+        }
+      ],
+      "blend_weights": [
+        {
+          "ml_weight": 0.0,
+          "pr_auc": 0.1238,
+          "roc_auc": 0.6644
+        },
+        {
+          "ml_weight": 0.2,
+          "pr_auc": 0.4544,
+          "roc_auc": 0.9823
+        },
+        {
+          "ml_weight": 0.4,
+          "pr_auc": 0.7027,
+          "roc_auc": 0.9857
+        },
+        {
+          "ml_weight": 0.6,
+          "pr_auc": 0.7549,
+          "roc_auc": 0.9866
+        },
+        {
+          "ml_weight": 0.8,
+          "pr_auc": 0.7771,
+          "roc_auc": 0.9871
+        },
+        {
+          "ml_weight": 1.0,
+          "pr_auc": 0.794,
+          "roc_auc": 0.9885
+        }
+      ]
+    }
+  }
+}

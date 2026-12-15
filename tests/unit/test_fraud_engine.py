@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -15,6 +16,18 @@ from app.fraud_engine.rules import (
 from app.fraud_engine.scoring import decide, rule_score
 from app.models.assessment import Decision, Features, FeatureSource, RuleResult
 from app.services.risk_service import RiskService
+
+NOW = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+
+
+class StubModel:
+    version = "test"
+
+    def __init__(self, probability: float = 0.0):
+        self.probability = probability
+
+    def predict(self, *_) -> float:
+        return self.probability
 
 
 def features(**overrides) -> Features:
@@ -105,8 +118,8 @@ def test_rule_score_is_capped_at_100() -> None:
 
 
 def test_all_signals_together_are_flagged() -> None:
-    result = RiskService(get_settings()).assess(
-        features(txn_count_5m=12, is_new_device=True, is_new_country=True), Decimal("9999")
+    result = RiskService(get_settings(), StubModel()).assess(
+        features(txn_count_5m=12, is_new_device=True, is_new_country=True), Decimal("9999"), NOW
     )
     assert result.final_risk_score == 85
     assert result.decision is Decision.FLAG
@@ -114,8 +127,8 @@ def test_all_signals_together_are_flagged() -> None:
 
 
 def test_postgres_fallback_is_marked_degraded() -> None:
-    result = RiskService(get_settings()).assess(
-        features(source=FeatureSource.POSTGRES), Decimal("1")
+    result = RiskService(get_settings(), StubModel()).assess(
+        features(source=FeatureSource.POSTGRES), Decimal("1"), NOW
     )
     assert (result.degraded, result.degraded_reason) == (True, "REDIS_UNAVAILABLE")
 

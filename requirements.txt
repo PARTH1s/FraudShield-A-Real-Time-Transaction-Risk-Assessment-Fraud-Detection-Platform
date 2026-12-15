@@ -10,3 +10,7 @@ alembic==1.15.2
 redis==5.2.1
 PyJWT==2.10.1
 bcrypt==4.3.0
+# ML inference. Versions must match the ones the model was trained with.
+scikit-learn==1.10.0
+numpy==2.5.5
+joblib==1.6.0

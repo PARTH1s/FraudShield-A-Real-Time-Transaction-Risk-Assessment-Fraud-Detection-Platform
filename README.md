@@ -14,9 +14,13 @@ FraudShield receives payment transactions, scores their fraud risk in real time 
 rule engine plus a machine-learning model, explains *why* a transaction got its score,
 and gives fraud analysts an alert and investigation workflow.
 
-## Current status: Phase 3 (rule-based fraud scoring)
+## Current status: Phase 4 (rules + ML model)
 
 - Every transaction gets a **risk score (0-100), a decision and the reasons** in the same response
+- The score blends a **rule engine** with a **gradient boosting model** (40% / 60%). If the
+  model can't be loaded, rules decide alone and the result is marked `degraded`.
+- The model is trained on **synthetic data**, judged on a time-based test split, and compared
+  with honest baselines. Results are in the [model card](docs/model-card.md).
 - Customer behaviour features from **Redis**, with an automatic **PostgreSQL fallback** that is
   always marked as `degraded`, never hidden
 - Transaction ingestion with **`Idempotency-Key`** support. Retries never create duplicates,
@@ -69,6 +73,7 @@ docker compose run --rm api python -m scripts.create_admin \
 | GET    | `/api/v1/transactions/{transaction_id}` | any user | One transaction |
 | GET    | `/api/v1/transactions/{transaction_id}/risk` | any user | Stored risk assessment with explanations |
 | GET    | `/api/v1/transactions/customer/{customer_id}` | any user | A customer's history |
+| GET    | `/api/v1/analytics/model-performance` | any user | Active model, its test metrics and live decision counts |
 
 ### Submitting a transaction
 
@@ -107,12 +112,23 @@ Errors use one shape:
 ```bash
 py -3.12 -m venv .venv
 .venv\Scripts\activate                 # Windows  (source .venv/bin/activate on Linux/macOS)
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt    # includes pandas for training
 
 docker compose up -d postgres redis    # tests use a separate fraudshield_test DB and Redis DB 15
 pytest
 ruff check . && ruff format --check .
 ```
+
+### Retraining the model
+
+```bash
+python -m scripts.generate_data          # ~270k synthetic transactions -> ml_training/datasets/
+python -m app.ml.train --version 1.0.1   # trains, evaluates, writes the artifact and docs/model-card.md
+```
+
+Then set `MODEL_PATH=app/ml/artifacts/fraud-model-v1.0.1.joblib`. On startup the API checks the
+file's SHA-256, the feature list and the scikit-learn version against the metadata, and registers
+the model as the active row in `model_versions`.
 
 ## Project structure
 
@@ -121,13 +137,16 @@ app/
   api/            routes (thin: validate input, call a service, return a schema)
   core/           config, security (JWT, hashing), logging, error handling
   fraud_engine/   rules and scoring (pure Python, no I/O)
+  ml/             feature vector (shared by training and API), training, evaluation, inference
+    artifacts/    the trained model + its metadata (versioned, checksummed)
   db/             connection pool, Redis client, Alembic migrations
   models/         plain dataclasses built from database rows (no ORM)
   schemas/        Pydantic request/response models
   repositories/   all SQL lives here (parameterized queries only)
   services/       business logic
-scripts/          admin and maintenance scripts
-tests/            unit and API tests
+scripts/          admin scripts and the synthetic data generator
+docs/             model card (generated)
+tests/            unit, API, integration and training/serving parity tests
 ```
 
 ## Design decisions
@@ -181,21 +200,37 @@ don't queue behind each other.
 | `NEW_COUNTRY` | Customer has paid from other countries, but never this one | 20 |
 | `NEW_DEVICE` | Customer has used other devices, but never this one | 15 |
 
-The points are added up: **0-29 `APPROVE`, 30-69 `REVIEW`, 70-100 `FLAG`**. Rules only add up to
-85 today; Phase 4 combines them with an ML score. Weights and thresholds are settings. They are
-demo values, not a calibrated fraud policy, and one rule on its own is never enough for a review.
+The final score is
+
+```
+risk_score = 0.4 x rule points + 0.6 x (model fraud probability x 100)
+```
+
+and **0-29 is `APPROVE`, 30-69 `REVIEW`, 70-100 `FLAG`**. Weights (`RISK_RULE_WEIGHT`,
+`RISK_ML_WEIGHT`) and thresholds are settings. They are demo values, not a calibrated fraud
+policy. Every explanation shows how many points it added, and the points add up to the score.
+
+If the model is missing or fails, the score is the **full** rule score (not 0.4 x rules), so an
+outage never quietly approves more payments, and `degraded_reason` says `MODEL_UNAVAILABLE`.
 
 ```json
 "risk": {
-  "risk_score": 35.0,
-  "risk_level": "MEDIUM",
-  "decision": "REVIEW",
-  "reasons": ["NEW_DEVICE", "NEW_COUNTRY"],
+  "risk_score": 93.74,
+  "rule_score": 85.0,
+  "ml_score": 99.57,
+  "model_version": "1.0.0",
+  "risk_level": "HIGH",
+  "decision": "FLAG",
+  "reasons": ["HIGH_AMOUNT", "HIGH_VELOCITY", "NEW_DEVICE", "NEW_COUNTRY", "HIGH_ML_SCORE"],
   "explanations": [
-    {"rule": "NEW_DEVICE", "contribution": 15.0, "reason": "Device not previously used by this customer"},
-    {"rule": "NEW_COUNTRY", "contribution": 20.0, "reason": "Country not previously used by this customer"}
+    {"source": "RULE", "name": "HIGH_AMOUNT", "contribution": 10.0, "reason": "Amount 30000.00 is 20.0x the 30-day average of 1500.00"},
+    {"source": "RULE", "name": "HIGH_VELOCITY", "contribution": 10.0, "reason": "21 transactions in 5 minutes (limit 10)"},
+    {"source": "RULE", "name": "NEW_DEVICE", "contribution": 6.0, "reason": "Device not previously used by this customer"},
+    {"source": "RULE", "name": "NEW_COUNTRY", "contribution": 8.0, "reason": "Country not previously used by this customer"},
+    {"source": "MODEL", "name": "ML_MODEL", "contribution": 59.74, "reason": "Model v1.0.0 estimates a 99.6% chance of fraud"}
   ],
-  "degraded": false
+  "degraded": false,
+  "degraded_reason": null
 }
 ```
 
@@ -216,6 +251,43 @@ demo values, not a calibrated fraud policy, and one rule on its own is never eno
 - **Flagged transactions don't teach the system.** Their device, country and amount are not
   treated as the customer's normal behaviour.
 
+### The ML model
+
+> Trained and tested on **synthetic data** from `scripts/generate_data.py`. The numbers show the
+> pipeline is built and measured correctly. They say nothing about catching real fraud.
+
+The generator makes ~270k payments from 4,000 customers over 90 days, 0.6% of them fraud:
+account takeovers, card testing and "subtle" fraud that uses the customer's own phone at a few
+times their usual amount. It also makes honest behaviour that *looks* risky (trips abroad, new
+phones, big purchases, shopping bursts, night owls), so neither rules nor the model can be perfect.
+
+Test results on the **newest 15%** of the data (time-based split, never used to choose anything):
+
+| Approach | PR-AUC |
+| --- | --- |
+| Rules only | 0.12 |
+| Isolation Forest (unsupervised) | 0.43 |
+| Gradient boosting model | 0.80 |
+| Served blend (0.4 rules + 0.6 ML) | 0.75 |
+
+At the default thresholds, REVIEW-or-FLAG catches **63% of fraud with 91% precision** while
+sending 0.4% of payments to review. It catches about 80% of takeovers and card testing, and only
+7% of subtle fraud, which the current features can't really see.
+
+Honest notes:
+- **PR-AUC, not accuracy.** With 0.6% fraud, "approve everything" is 99.4% accurate.
+- The pure model ranks better than the blend. The 0.4 rule weight is kept on purpose: rules are
+  readable, can be changed without retraining, and keep working if the model breaks.
+- **One feature pipeline.** `app/ml/feature_pipeline.py` builds the model input for both training
+  and the API. A parity test sends real transactions through the API and checks the pandas
+  training features come out identical.
+- **Known skew:** the API skips FLAGGED payments when learning what is normal for a customer;
+  training data has no decisions, so it can't.
+- The model file is committed (550 KB) and loaded only after its checksum is verified, because
+  joblib files are pickles and can run code.
+
+Full details, including per-feature importance, are in [docs/model-card.md](docs/model-card.md).
+
 Known limits: while Redis is down, velocity counts only committed transactions, so a parallel
 burst can be under-counted. Failed-payment signals aren't used because the API doesn't receive them.
 
@@ -223,18 +295,20 @@ burst can be under-counted. Failed-payment signals aren't used because the API d
 
 | Index | Query it serves |
 | --- | --- |
-| `(customer_id, created_at DESC)` | Customer history, and velocity features in Phase 3 |
+| `(customer_id, created_at DESC)` | Customer history and velocity features |
 | `(merchant_id, created_at DESC)` | Merchant views |
 | `(device_id, created_at DESC) WHERE device_id IS NOT NULL` | "Has this device been seen?" (partial index: skips rows with no device) |
 | `(created_at DESC)` | Newest-first transaction list |
 | `UNIQUE (idempotency_key)`, `UNIQUE (transaction_id)` | Idempotency and duplicate protection |
+| `fraud_assessments (model_version)` | Live decision counts per model on `/analytics/model-performance` |
+| `UNIQUE (is_active) WHERE is_active` on `model_versions` | At most one active model, enforced by the database |
 
 ## Roadmap
 
 - [x] **Phase 1:** Foundation (Docker, DB, migrations, JWT auth, RBAC)
 - [x] **Phase 2:** Transaction ingestion with idempotency keys
 - [x] **Phase 3:** Redis feature extraction and rule engine
-- [ ] **Phase 4:** ML risk model (training, evaluation, inference)
+- [x] **Phase 4:** ML risk model (training, evaluation, inference)
 - [ ] **Phase 5:** Async fraud alerts with Celery and an investigation workflow
 - [ ] **Phase 6:** Load testing, query optimization, CI
 - [ ] **Phase 7:** Docs, demo, deployment

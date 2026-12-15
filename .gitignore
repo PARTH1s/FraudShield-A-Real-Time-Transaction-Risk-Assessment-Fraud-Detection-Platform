@@ -17,6 +17,8 @@ htmlcov/
 # ML artifacts and datasets
 *.pkl
 *.joblib
+# ...except the trained model the API serves
+!app/ml/artifacts/*.joblib
 ml_training/datasets/*.csv
 
 # Editors / OS

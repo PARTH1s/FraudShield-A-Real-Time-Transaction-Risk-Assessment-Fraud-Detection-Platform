@@ -1,5 +1,5 @@
 import enum
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -55,6 +55,19 @@ class RuleResult:
 
 
 @dataclass(slots=True, frozen=True)
+class Explanation:
+    """How much one source (a rule or the ML model) added to the final score."""
+
+    source: str  # "RULE" or "MODEL"
+    name: str
+    contribution: float
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True, frozen=True)
 class Assessment:
     rule_score: int
     final_risk_score: float
@@ -62,6 +75,9 @@ class Assessment:
     rule_results: list[RuleResult]
     degraded: bool
     degraded_reason: str | None = None
+    ml_score: float | None = None  # model probability x 100; None if the model was down
+    model_version: str | None = None
+    explanation: list[Explanation] = field(default_factory=list)
     created_at: datetime | None = None  # set by the database
 
     @property
@@ -74,12 +90,25 @@ class Assessment:
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> "Assessment":
+        results = [RuleResult(**r) for r in row["rule_results"]]
+        if row["explanation"] is not None:
+            explanation = [Explanation(**e) for e in row["explanation"]]
+        else:  # stored before Phase 4: rules were the whole score
+            explanation = [
+                Explanation("RULE", r.rule, float(r.score), r.reason or "")
+                for r in results
+                if r.triggered
+            ]
+        ml = row["ml_score"]
         return cls(
             rule_score=int(row["rule_score"]),
             final_risk_score=float(row["final_risk_score"]),
             decision=Decision(row["decision"]),
-            rule_results=[RuleResult(**r) for r in row["rule_results"]],
+            rule_results=results,
             degraded=row["degraded"],
             degraded_reason=row["degraded_reason"],
+            ml_score=float(ml) if ml is not None else None,
+            model_version=row["model_version"],
+            explanation=explanation,
             created_at=row["created_at"],
         )
