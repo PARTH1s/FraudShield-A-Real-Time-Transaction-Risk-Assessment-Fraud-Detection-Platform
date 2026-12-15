@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -9,11 +10,28 @@ from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.database import close_pool, get_pool
+from app.ml.predict import get_model
+from app.repositories.model_repository import ModelVersionRepository
+
+logger = logging.getLogger(__name__)
+
+
+def _load_and_register_model() -> None:
+    """Load the model now (not on the first payment) and record it as the active version."""
+    model = get_model()
+    if model is None:
+        return
+    try:
+        with get_pool().connection() as conn:
+            ModelVersionRepository(conn).register_active(model.metadata)
+    except Exception:  # the API can still serve; registration is retried on next start
+        logger.exception("Could not register model v%s", model.version)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     get_pool()  # open the connection pool at startup
+    _load_and_register_model()
     yield
     close_pool()  # and close it cleanly on shutdown
 
