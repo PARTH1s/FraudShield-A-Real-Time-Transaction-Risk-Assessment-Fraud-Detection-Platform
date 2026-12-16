@@ -1,4 +1,5 @@
 from functools import lru_cache
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -37,6 +38,25 @@ class Settings(BaseSettings):
     risk_rule_weight: float = Field(default=0.4, ge=0, le=1)
     risk_ml_weight: float = Field(default=0.6, ge=0, le=1)
     model_path: str = "app/ml/artifacts/fraud-model-v1.0.0.joblib"
+
+    # Background jobs (Celery). The broker defaults to Redis database 1 on REDIS_URL's server.
+    celery_broker_url: str | None = None
+    celery_task_always_eager: bool = False  # run tasks inline (tests only)
+    outbox_relay_interval_seconds: int = Field(default=30, ge=1)
+    outbox_stale_after_seconds: int = Field(default=60, ge=1)
+    outbox_max_attempts: int = Field(default=10, ge=1)
+
+    # Alert notifications: a signed JSON POST. If no URL is set, alerts are only logged.
+    alert_webhook_url: str | None = None
+    alert_webhook_secret: str | None = None
+    alert_webhook_timeout_seconds: float = Field(default=3.0, gt=0)
+    alert_notify_max_attempts: int = Field(default=5, ge=1)
+
+    @property
+    def broker_url(self) -> str:
+        if self.celery_broker_url:
+            return self.celery_broker_url
+        return urlunsplit(urlsplit(self.redis_url)._replace(path="/1"))
 
     @model_validator(mode="after")
     def _thresholds_in_order(self) -> "Settings":
