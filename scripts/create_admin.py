@@ -9,7 +9,9 @@ import argparse
 import sys
 
 from app.db.database import close_pool, get_pool
+from app.models.audit import AuditAction
 from app.models.user import Role
+from app.repositories.audit_repository import AuditRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.auth import RegisterRequest
 from app.services.auth_service import AuthService
@@ -28,7 +30,19 @@ def main() -> int:
             users = UserRepository(conn)
             existing = users.get_by_email(args.email)
             if existing:
-                users.update_role(existing.id, Role.ADMIN)
+                if existing.role is not Role.ADMIN:
+                    users.update_role(existing.id, Role.ADMIN)
+                    AuditRepository(conn).record(
+                        None,
+                        AuditAction.USER_ROLE_CHANGED,
+                        "user",
+                        existing.id,
+                        {
+                            "before": existing.role.value,
+                            "after": Role.ADMIN.value,
+                            "via": "scripts.create_admin",
+                        },
+                    )
                 print(f"Promoted existing user {existing.email} to ADMIN")
                 return 0
 
