@@ -3,8 +3,8 @@
 Used to fill the Redis cache, and directly when Redis is unavailable. Every query is
 bounded by customer and time, so it uses the index on (customer_id, created_at DESC).
 
-FLAGGED transactions are left out of "normal behaviour": a fraudster's device or amounts
-must not become trusted just because they were seen once.
+FLAGGED and CONFIRMED_FRAUD transactions are left out of "normal behaviour": a fraudster's
+device or amounts must not become trusted just because they were seen once.
 """
 
 from dataclasses import dataclass
@@ -89,7 +89,7 @@ class FeatureRepository:
             WHERE customer_id = %(customer_pk)s
               AND created_at > %(since)s
               AND currency = %(currency)s
-              AND status <> 'FLAGGED'
+              AND status NOT IN ('FLAGGED', 'CONFIRMED_FRAUD')
               AND id <> %(exclude_pk)s
             """,
             {
@@ -113,7 +113,7 @@ class FeatureRepository:
             FROM transactions
             WHERE customer_id = %(customer_pk)s
               AND created_at > %(since)s
-              AND status <> 'FLAGGED'
+              AND status NOT IN ('FLAGGED', 'CONFIRMED_FRAUD')
               AND id <> %(exclude_pk)s
             """,
             {"customer_pk": customer_pk, "since": now - KNOWN_WINDOW, "exclude_pk": exclude_pk},
