@@ -22,6 +22,9 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-that-is-long-enough")
 # to the final score. Tests of the blend build their own settings.
 os.environ.setdefault("RISK_RULE_WEIGHT", "1.0")
 os.environ.setdefault("RISK_ML_WEIGHT", "0.0")
+# Run Celery tasks inline, so a submitted REVIEW/FLAG transaction has its alert right away.
+os.environ.setdefault("CELERY_TASK_ALWAYS_EAGER", "true")
+os.environ.pop("ALERT_WEBHOOK_URL", None)
 
 from collections.abc import Callable, Iterator  # noqa: E402
 
@@ -69,7 +72,8 @@ def _clean_tables() -> Iterator[None]:
     yield
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
         conn.execute(
-            "TRUNCATE TABLE transactions, customers, merchants, users RESTART IDENTITY CASCADE"
+            "TRUNCATE TABLE transactions, customers, merchants, users, audit_logs, outbox_events "
+            "RESTART IDENTITY CASCADE"
         )
 
 

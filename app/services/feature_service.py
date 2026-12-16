@@ -91,6 +91,24 @@ class FeatureService:
             redis_breaker.record_failure()
             logger.warning("Could not update known devices/countries in Redis: %s", exc)
 
+    def forget_customer(self, customer_pk: int, currency: str) -> None:
+        """Drop the cached view of a customer, so the next transaction reloads it.
+
+        Used after an analyst's verdict changes which transactions count as normal. The
+        velocity window is kept: it doesn't depend on verdicts.
+        """
+        try:
+            self.redis.delete(
+                _key(customer_pk, "ready"),
+                _key(customer_pk, "devices"),
+                _key(customer_pk, "countries"),
+                _key(customer_pk, f"base:{currency}"),
+            )
+        except RedisError as exc:
+            # The cache stays as it was until it expires (READY_TTL).
+            redis_breaker.record_failure()
+            logger.warning("Could not reset cached features for customer %s: %s", customer_pk, exc)
+
     # --- Redis ----------------------------------------------------------------------------
 
     def _from_redis(self, req: FeatureRequest) -> Features:

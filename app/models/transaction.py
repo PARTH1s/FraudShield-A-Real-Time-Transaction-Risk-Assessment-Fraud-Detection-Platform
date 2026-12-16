@@ -12,6 +12,8 @@ class TransactionStatus(enum.StrEnum):
     APPROVED = "APPROVED"
     UNDER_REVIEW = "UNDER_REVIEW"
     FLAGGED = "FLAGGED"
+    CONFIRMED_FRAUD = "CONFIRMED_FRAUD"  # an analyst confirmed it
+    CLEARED = "CLEARED"  # an analyst found it legitimate
 
 
 @dataclass(slots=True)
