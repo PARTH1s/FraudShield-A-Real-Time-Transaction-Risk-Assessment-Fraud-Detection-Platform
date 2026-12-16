@@ -58,6 +58,28 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Celery worker: turns outbox events into alerts and sends notifications.
+  worker:
+    build: .
+    command: celery -A app.workers.celery_app worker --loglevel=INFO --concurrency=2
+    env_file: .env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Celery beat: runs the outbox relay every OUTBOX_RELAY_INTERVAL_SECONDS (exactly one!).
+  beat:
+    build: .
+    command: celery -A app.workers.celery_app beat --loglevel=INFO --schedule /tmp/celerybeat-schedule
+    env_file: .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:
