@@ -12,16 +12,20 @@ from app.core.config import get_settings
 from app.core.exceptions import ConflictError, NotFoundError
 from app.db.redis import get_redis
 from app.ml.predict import get_model
+from app.models.alert import AlertSeverity
 from app.models.assessment import Assessment, Decision
 from app.models.transaction import Transaction, TransactionStatus
 from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.feature_repository import FeatureRepository
+from app.repositories.outbox_repository import ALERT_REQUESTED, OutboxRepository
 from app.repositories.party_repository import CustomerRepository, MerchantRepository
 from app.repositories.transaction_repository import TransactionFilters, TransactionRepository
 from app.schemas.transaction import TransactionCreate
 from app.services.feature_service import FeatureRequest, FeatureService
 from app.services.risk_service import RiskService
+from app.workers.dispatch import queue_alert_event
 
+SEVERITY_FOR_DECISION = {Decision.REVIEW: AlertSeverity.MEDIUM, Decision.FLAG: AlertSeverity.HIGH}
 STATUS_FOR_DECISION = {
     Decision.APPROVE: TransactionStatus.APPROVED,
     Decision.REVIEW: TransactionStatus.UNDER_REVIEW,
@@ -56,6 +60,7 @@ class TransactionService:
         self.transactions = TransactionRepository(conn)
         self.customers = CustomerRepository(conn)
         self.merchants = MerchantRepository(conn)
+        self.outbox = OutboxRepository(conn)
 
     def submit(
         self, body: TransactionCreate, *, idempotency_key: str, submitted_by: int | None
@@ -120,7 +125,24 @@ class TransactionService:
         self.transactions.update_status(pk, STATUS_FOR_DECISION[assessment.decision])
         created = self.transactions.get_by_id(pk)
         assert created is not None
+        # Written in the same transaction: an alert is never lost and never made for a
+        # transaction that rolled back.
+        event_id = None
+        if assessment.decision is not Decision.APPROVE:
+            event_id = self.outbox.add(
+                ALERT_REQUESTED,
+                pk,
+                {
+                    "transaction_id": str(body.transaction_id),
+                    "decision": assessment.decision.value,
+                    "severity": SEVERITY_FOR_DECISION[assessment.decision].value,
+                    "risk_score": assessment.final_risk_score,
+                },
+            )
         self.conn.commit()
+
+        if event_id is not None:
+            queue_alert_event(event_id)
 
         # A flagged device or country must not become "known".
         if assessment.decision is not Decision.FLAG:
