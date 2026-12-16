@@ -2,7 +2,7 @@
 
 **A real-time transaction risk assessment and fraud detection backend.**
 
-FastAPI · PostgreSQL (raw SQL, psycopg 3) · Redis · Alembic · Docker
+FastAPI · PostgreSQL (raw SQL, psycopg 3) · Redis · Celery · scikit-learn · Alembic · Docker
 
 > 🚧 Work in progress. Built phase by phase. See the [roadmap](#roadmap) below.
 
@@ -14,8 +14,16 @@ FraudShield receives payment transactions, scores their fraud risk in real time 
 rule engine plus a machine-learning model, explains *why* a transaction got its score,
 and gives fraud analysts an alert and investigation workflow.
 
-## Current status: Phase 4 (rules + ML model)
+## Current status: Phase 5 (alerts and investigations)
 
+- Every REVIEW or FLAG decision becomes a **fraud alert**, created by a **Celery worker** from a
+  **transactional outbox**. A broker or worker outage delays alerts but never loses them.
+- Alerts are sent as an **HMAC-signed webhook**, retried with exponential backoff
+- Analysts **claim** alerts (only one can win, even at the same instant) and **resolve** them as
+  confirmed fraud or a false positive. The verdict updates the transaction and what the system
+  treats as the customer's normal behaviour.
+- Every action is written to an **append-only audit log**: the database itself rejects
+  UPDATE and DELETE on it.
 - Every transaction gets a **risk score (0-100), a decision and the reasons** in the same response
 - The score blends a **rule engine** with a **gradient boosting model** (40% / 60%). If the
   model can't be loaded, rules decide alone and the result is marked `degraded`.
@@ -35,7 +43,7 @@ and gives fraud analysts an alert and investigation workflow.
 - JWT authentication (short-lived access token + refresh token)
 - Role-based access control: `ADMIN`, `ANALYST`
 - Liveness (`/health`) and readiness (`/health/ready`) checks
-- Fully Dockerized: `postgres`, `redis`, a one-shot `migrate` job, and `api`
+- Fully Dockerized: `postgres`, `redis`, a one-shot `migrate` job, `api`, a Celery `worker` and `beat`
 - Tests run against real PostgreSQL and Redis
 
 ## Quick start
@@ -57,7 +65,7 @@ docker compose run --rm api python -m scripts.create_admin \
     --email admin@example.com --name "Admin" --password "a-strong-password"
 ```
 
-## API (so far)
+## API
 
 | Method | Endpoint                | Auth        | Purpose                         |
 | ------ | ----------------------- | ----------- | ------------------------------- |
@@ -74,6 +82,11 @@ docker compose run --rm api python -m scripts.create_admin \
 | GET    | `/api/v1/transactions/{transaction_id}/risk` | any user | Stored risk assessment with explanations |
 | GET    | `/api/v1/transactions/customer/{customer_id}` | any user | A customer's history |
 | GET    | `/api/v1/analytics/model-performance` | any user | Active model, its test metrics and live decision counts |
+| GET    | `/api/v1/alerts` | any user | Review queue (HIGH first, then oldest). Filters: `status`, `severity`, `mine` |
+| GET    | `/api/v1/alerts/{id}` | any user | Alert with its transaction and risk explanation |
+| POST   | `/api/v1/alerts/{id}/assign` | any user | Claim an open alert; admins can assign anyone |
+| POST   | `/api/v1/alerts/{id}/resolve` | assignee or ADMIN | `CONFIRMED_FRAUD` or `FALSE_POSITIVE`, with notes |
+| GET    | `/api/v1/audit-logs` | ADMIN | Who did what, newest first. Filters: `entity_type`, `entity_id`, `actor_id`, `action` |
 
 ### Submitting a transaction
 
@@ -143,7 +156,8 @@ app/
   models/         plain dataclasses built from database rows (no ORM)
   schemas/        Pydantic request/response models
   repositories/   all SQL lives here (parameterized queries only)
-  services/       business logic
+  services/       business logic (scoring, features, alerts workflow, webhook notifier)
+  workers/        Celery app, tasks (alert processing, notifications, outbox relay)
 scripts/          admin scripts and the synthetic data generator
 docs/             model card (generated)
 tests/            unit, API, integration and training/serving parity tests
@@ -291,6 +305,68 @@ Full details, including per-feature importance, are in [docs/model-card.md](docs
 Known limits: while Redis is down, velocity counts only committed transactions, so a parallel
 burst can be under-counted. Failed-payment signals aren't used because the API doesn't receive them.
 
+## Alerts and investigations
+
+```
+ POST /transactions                        Celery worker                      analyst
+ ───────────────────                       ─────────────                      ───────
+ score ─► REVIEW/FLAG                      process_event:                     claim  ─► IN_REVIEW
+ one DB transaction:                         lock event (SKIP LOCKED)         resolve ─► RESOLVED
+   transaction + assessment                  create alert (1 per txn)           txn ─► CONFIRMED_FRAUD
+   + outbox_events row                       audit ALERT_CREATED                    or CLEARED
+ commit, then queue the task  ──broker──►    mark event processed              customer cache reset
+                                           notify: signed webhook, retried
+ beat, every 30 s: re-queue events and notifications that are overdue
+```
+
+**Why an outbox?** Queuing a Celery task straight from the request can go wrong two ways: the
+task runs before the transaction commits (and can't see it), or the commit succeeds but
+queuing fails (and the alert is lost). Writing the event in the *same* database transaction
+as the decision means it exists if and only if the decision does. Queuing is then just a fast
+path: if the broker is down, the request skips it (no waiting on a timeout), and the relay
+queues the event once it's overdue.
+
+**Safe to run twice.** Celery acknowledges a task only after it finishes, so a worker crash
+means the task runs again. Every step allows that:
+- events are locked with `FOR UPDATE SKIP LOCKED` and marked processed in the same
+  transaction that creates the alert;
+- alerts are `UNIQUE` per transaction;
+- a webhook is marked sent only after it succeeded. Delivery is at-least-once, so receivers
+  de-duplicate on `event_id`.
+
+**Webhook signature:** `X-FraudShield-Signature: t=<unix time>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`.
+The timestamp is signed too, so an old request can't be replayed unnoticed.
+
+**Workflow rules** (checked in code *and* by database constraints):
+
+| Action | Allowed when | Otherwise |
+| --- | --- | --- |
+| Claim | Alert is `OPEN` (or already yours, which is a no-op) | `409 ALERT_ALREADY_ASSIGNED` |
+| Assign to someone else | You are ADMIN, alert not resolved | `403` / `409 ALERT_RESOLVED` |
+| Resolve | Alert is `IN_REVIEW`, and it's yours or you are ADMIN | `409 ALERT_NOT_CLAIMED` / `403` |
+
+Each change locks the alert row (`SELECT ... FOR UPDATE`) before checking these rules. A test
+has 10 analysts claim one alert at the same moment: exactly one wins and only one audit entry
+is written. Without the lock, the test fails with two winners.
+
+Known limits:
+- A resolved alert can't be reopened yet.
+- If Redis is down at the moment a verdict is recorded, the customer's cached features stay
+  as they were until they expire (24 h). Cache reloads only add devices, never remove them.
+- Analysts' verdicts are labels the model could learn from, but retraining on them isn't
+  wired up.
+
+**Verdicts teach the system.** `FALSE_POSITIVE` marks the transaction `CLEARED`, so its device
+and country become known to the customer. `CONFIRMED_FRAUD` keeps them out of "normal
+behaviour", even if the transaction was only sent for review. The customer's cached features
+in Redis are reset, so the next payment reloads them from PostgreSQL.
+
+Checked end to end in Docker:
+- Worker stopped: the payment is still scored. Its alert appears within a second of the worker
+  starting again (the message waits in Redis).
+- Redis (the broker) stopped: the payment is still answered in about 10 ms, marked
+  `REDIS_UNAVAILABLE`. The relay created its alert about a minute after Redis came back.
+
 ### Indexes and why each exists
 
 | Index | Query it serves |
@@ -302,6 +378,10 @@ burst can be under-counted. Failed-payment signals aren't used because the API d
 | `UNIQUE (idempotency_key)`, `UNIQUE (transaction_id)` | Idempotency and duplicate protection |
 | `fraud_assessments (model_version)` | Live decision counts per model on `/analytics/model-performance` |
 | `UNIQUE (is_active) WHERE is_active` on `model_versions` | At most one active model, enforced by the database |
+| `outbox_events (created_at) WHERE processed_at IS NULL` | The relay's "what's overdue" scan; stays tiny because processed rows drop out |
+| `fraud_alerts (status, severity, created_at DESC)` | The review queue |
+| `fraud_alerts (assigned_to, status)` | "My alerts" |
+| `audit_logs (entity_type, entity_id, created_at DESC)` | An entity's history |
 
 ## Roadmap
 
@@ -309,6 +389,6 @@ burst can be under-counted. Failed-payment signals aren't used because the API d
 - [x] **Phase 2:** Transaction ingestion with idempotency keys
 - [x] **Phase 3:** Redis feature extraction and rule engine
 - [x] **Phase 4:** ML risk model (training, evaluation, inference)
-- [ ] **Phase 5:** Async fraud alerts with Celery and an investigation workflow
+- [x] **Phase 5:** Async fraud alerts with Celery and an investigation workflow
 - [ ] **Phase 6:** Load testing, query optimization, CI
 - [ ] **Phase 7:** Docs, demo, deployment
