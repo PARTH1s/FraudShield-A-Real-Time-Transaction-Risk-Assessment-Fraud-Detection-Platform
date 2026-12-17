@@ -44,6 +44,12 @@ services:
   api:
     build: .
     env_file: .env
+    environment:
+      # One Python process is limited to one CPU core by the GIL. uvicorn reads
+      # WEB_CONCURRENCY as its worker count. Each worker has its own pool, so Postgres
+      # sees up to workers * DB_POOL_MAX_SIZE connections (keep it under 100).
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+      DB_POOL_MAX_SIZE: ${API_DB_POOL_MAX_SIZE:-10}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
