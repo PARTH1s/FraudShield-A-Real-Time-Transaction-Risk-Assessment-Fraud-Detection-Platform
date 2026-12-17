@@ -17,6 +17,12 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://frauduser:change-me@127.0.0.1:5433/fraudshield"
     redis_url: str = "redis://127.0.0.1:6379/0"
+    # Connections per API process. With N uvicorn workers Postgres sees up to N * max_size,
+    # which must stay below its max_connections (100 by default), with room for workers.
+    db_pool_min_size: int = Field(default=1, ge=1)
+    db_pool_max_size: int = Field(default=20, ge=1)
+    # How long a request waits for a free connection before getting a 503.
+    db_pool_timeout_seconds: float = Field(default=5.0, gt=0)
 
     jwt_secret_key: str = Field(min_length=16)
     jwt_algorithm: str = "HS256"
