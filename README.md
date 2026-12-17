@@ -1,5 +1,7 @@
 # FraudShield
 
+[![CI](https://github.com/PARTH1s/FraudShield-A-Real-Time-Transaction-Risk-Assessment-Fraud-Detection-Platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PARTH1s/FraudShield-A-Real-Time-Transaction-Risk-Assessment-Fraud-Detection-Platform/actions/workflows/ci.yml)
+
 **A real-time transaction risk assessment and fraud detection backend.**
 
 FastAPI · PostgreSQL (raw SQL, psycopg 3) · Redis · Celery · scikit-learn · Alembic · Docker
@@ -14,8 +16,14 @@ FraudShield receives payment transactions, scores their fraud risk in real time 
 rule engine plus a machine-learning model, explains *why* a transaction got its score,
 and gives fraud analysts an alert and investigation workflow.
 
-## Current status: Phase 5 (alerts and investigations)
+## Current status: Phase 6 (performance and CI)
 
+- **Load tested** with Locust on 1M+ transactions: **~300 req/s at p95 130 ms** with the
+  default 4 API workers, **~540 req/s with 0 errors** at 200 clients with 8 workers, up from
+  77 req/s and 22% errors. What was slow and why is in [docs/performance.md](docs/performance.md).
+- Overload answers **503 with `Retry-After`**, not 500
+- **CI on every push** (GitHub Actions): ruff, the full test suite against real Postgres and
+  Redis, and a Docker image build
 - Every REVIEW or FLAG decision becomes a **fraud alert**, created by a **Celery worker** from a
   **transactional outbox**. A broker or worker outage delays alerts but never loses them.
 - Alerts are sent as an **HMAC-signed webhook**, retried with exponential backoff
@@ -132,6 +140,18 @@ pytest
 ruff check . && ruff format --check .
 ```
 
+### Load testing
+
+```bash
+docker compose up -d --build
+docker compose exec -T postgres psql -U frauduser -d fraudshield < loadtest/seed.sql   # 1M rows
+pip install -r loadtest/requirements.txt
+# register a user first (POST /api/v1/auth/register), then:
+LOAD_EMAIL=... LOAD_PASSWORD=... locust -f loadtest/locustfile.py --host http://127.0.0.1:8000
+```
+
+Results, profiling and the query plans are in [docs/performance.md](docs/performance.md).
+
 ### Retraining the model
 
 ```bash
@@ -159,7 +179,8 @@ app/
   services/       business logic (scoring, features, alerts workflow, webhook notifier)
   workers/        Celery app, tasks (alert processing, notifications, outbox relay)
 scripts/          admin scripts and the synthetic data generator
-docs/             model card (generated)
+docs/             model card (generated), performance report
+loadtest/         Locust load test and a 1M-row seed script
 tests/            unit, API, integration and training/serving parity tests
 ```
 
@@ -375,6 +396,7 @@ Checked end to end in Docker:
 | `(merchant_id, created_at DESC)` | Merchant views |
 | `(device_id, created_at DESC) WHERE device_id IS NOT NULL` | "Has this device been seen?" (partial index: skips rows with no device) |
 | `(created_at DESC)` | Newest-first transaction list |
+| `(status, created_at DESC, id DESC)` | List filtered by status, e.g. the analysts' "CLEARED" view (52 ms → 7.5 ms on 1M rows, see [performance](docs/performance.md)) |
 | `UNIQUE (idempotency_key)`, `UNIQUE (transaction_id)` | Idempotency and duplicate protection |
 | `fraud_assessments (model_version)` | Live decision counts per model on `/analytics/model-performance` |
 | `UNIQUE (is_active) WHERE is_active` on `model_versions` | At most one active model, enforced by the database |
@@ -390,5 +412,5 @@ Checked end to end in Docker:
 - [x] **Phase 3:** Redis feature extraction and rule engine
 - [x] **Phase 4:** ML risk model (training, evaluation, inference)
 - [x] **Phase 5:** Async fraud alerts with Celery and an investigation workflow
-- [ ] **Phase 6:** Load testing, query optimization, CI
+- [x] **Phase 6:** Load testing, query optimization, CI
 - [ ] **Phase 7:** Docs, demo, deployment
