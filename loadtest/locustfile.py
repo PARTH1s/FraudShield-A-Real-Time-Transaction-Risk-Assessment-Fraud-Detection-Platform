@@ -86,7 +86,9 @@ class PaymentClient(HttpUser):
         body = self._body()
         headers = {"Idempotency-Key": f"lt-{body['transaction_id']}"}
         url = "/api/v1/transactions"
-        self.client.post(url, json=body, headers=headers, name="POST /transactions")
+        first = self.client.post(url, json=body, headers=headers, name="POST /transactions")
+        if first.status_code != 201:
+            return  # nothing was stored (e.g. a 503), so there is nothing to replay
         with self.client.post(
             url,
             json=body,
