@@ -3,7 +3,11 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    # The model scores one row at a time. Left alone, OpenMP starts a thread per CPU for
+    # every prediction, and with many requests in parallel they fight over the cores:
+    # 8.3 ms of CPU per prediction instead of 0.7 ms. See docs/performance.md.
+    OMP_NUM_THREADS=1
 
 WORKDIR /app
 
