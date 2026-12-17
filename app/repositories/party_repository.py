@@ -13,16 +13,25 @@ def _get_or_create(conn: Connection[dict[str, Any]], table: str, external_id: st
     """Return the internal id for `external_id` in `table`, creating the row if needed.
 
     Safe under concurrency, without locking an existing row:
-    1. `INSERT ... ON CONFLICT DO NOTHING RETURNING id` returns the id if we created it.
-       If another transaction is inserting the same id right now, Postgres makes us wait
-       for it to finish, and then we do nothing.
-    2. Otherwise the row exists (and is committed), so a plain SELECT finds it.
+    1. A plain SELECT. Almost every request is from a customer and merchant we have seen
+       before, so this one round trip is usually all it takes.
+    2. Not found: `INSERT ... ON CONFLICT DO NOTHING RETURNING id` returns the id if we
+       created it. If another transaction is inserting the same id right now, Postgres
+       makes us wait for it to finish, and then we do nothing.
+    3. Still nothing: that other transaction committed the row, so SELECT finds it now.
+
+    Inserting first would also be correct, but costs two round trips for every repeat
+    customer (the insert that does nothing, then the select). See docs/performance.md.
 
     `table` is always one of our own constants, never user input, and is quoted with
     sql.Identifier anyway.
     """
     params = {"external_id": external_id}
     ident = sql.Identifier(table)
+    select = sql.SQL("SELECT id FROM {} WHERE external_id = %(external_id)s").format(ident)
+    row = conn.execute(select, params).fetchone()
+    if row is not None:
+        return int(row["id"])
     row = conn.execute(
         sql.SQL(
             "INSERT INTO {} (external_id) VALUES (%(external_id)s) "
@@ -31,10 +40,7 @@ def _get_or_create(conn: Connection[dict[str, Any]], table: str, external_id: st
         params,
     ).fetchone()
     if row is None:
-        row = conn.execute(
-            sql.SQL("SELECT id FROM {} WHERE external_id = %(external_id)s").format(ident),
-            params,
-        ).fetchone()
+        row = conn.execute(select, params).fetchone()
     assert row is not None
     return int(row["id"])
 
