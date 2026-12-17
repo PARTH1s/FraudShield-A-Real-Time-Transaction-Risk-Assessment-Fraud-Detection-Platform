@@ -31,11 +31,12 @@ def get_pool() -> ConnectionPool:
 
 
 def _new_pool() -> ConnectionPool:
+    settings = get_settings()
     return ConnectionPool(
-        conninfo=get_settings().database_url,
-        min_size=1,
-        max_size=20,
-        timeout=5,  # seconds to wait for a free connection before failing
+        conninfo=settings.database_url,
+        min_size=settings.db_pool_min_size,
+        max_size=settings.db_pool_max_size,
+        timeout=settings.db_pool_timeout_seconds,  # wait for a free connection, then 503
         kwargs={"row_factory": dict_row},  # rows come back as dicts
         # Test each connection before handing it out, so a Postgres restart doesn't
         # leave dead connections in the pool.

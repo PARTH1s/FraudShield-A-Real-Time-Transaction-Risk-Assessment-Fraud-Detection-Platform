@@ -1,5 +1,10 @@
+import logging
+
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
+from psycopg_pool import PoolTimeout
+
+logger = logging.getLogger(__name__)
 
 
 class AppError(Exception):
@@ -43,4 +48,21 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=exc.status_code,
             content={"error": {"code": exc.code, "message": exc.message}},
             headers=headers,
+        )
+
+    @app.exception_handler(PoolTimeout)
+    async def _handle_pool_timeout(_: Request, exc: PoolTimeout) -> JSONResponse:
+        # Every database connection is busy: we are overloaded, not broken. A 503 with
+        # Retry-After tells clients and load balancers to back off and try again, where a
+        # 500 would say the request itself failed. Found by the load test.
+        logger.warning("Database pool exhausted, shedding request: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "error": {
+                    "code": "SERVICE_BUSY",
+                    "message": "The service is at capacity. Retry shortly.",
+                }
+            },
+            headers={"Retry-After": "1"},
         )
