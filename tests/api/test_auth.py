@@ -1,5 +1,7 @@
+import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import get_settings
 from app.models.user import Role
 
 REGISTER = "/api/v1/auth/register"
@@ -115,3 +117,12 @@ def test_admin_can_list_users(client: TestClient, auth_header) -> None:
 
 def test_list_users_requires_auth(client: TestClient) -> None:
     assert client.get(USERS).status_code == 401
+
+
+def test_registration_can_be_turned_off(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "allow_registration", False)
+    resp = _register(client)
+    assert resp.status_code == 403
+    assert resp.json()["error"]["code"] == "REGISTRATION_DISABLED"
