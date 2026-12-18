@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
+    # Anyone who registers becomes an ANALYST and can see payments and resolve alerts. Handy
+    # for trying the project out; turn it off on a public server (docker-compose.prod.yml does).
+    allow_registration: bool = True
 
     # Fraud rules. Demo values, not a real fraud policy; tune them against labelled data.
     risk_review_threshold: int = Field(default=30, ge=0, le=100)
@@ -70,6 +73,15 @@ class Settings(BaseSettings):
             raise ValueError("RISK_REVIEW_THRESHOLD must be lower than RISK_FLAG_THRESHOLD")
         if abs(self.risk_rule_weight + self.risk_ml_weight - 1) > 1e-9:
             raise ValueError("RISK_RULE_WEIGHT and RISK_ML_WEIGHT must add up to 1")
+        return self
+
+    @model_validator(mode="after")
+    def _no_example_secrets_in_production(self) -> "Settings":
+        if self.app_env == "production":
+            if "change-me" in self.jwt_secret_key:
+                raise ValueError("JWT_SECRET_KEY still has the value from .env.example")
+            if "change-me" in self.database_url:
+                raise ValueError("DATABASE_URL still has the password from .env.example")
         return self
 
 

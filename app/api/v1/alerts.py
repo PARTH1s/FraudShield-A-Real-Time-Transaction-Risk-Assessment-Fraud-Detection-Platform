@@ -1,4 +1,5 @@
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
@@ -49,9 +50,15 @@ def list_alerts(
     status: AlertStatus | None = None,
     severity: AlertSeverity | None = None,
     mine: Annotated[bool, Query(description="Only alerts assigned to me")] = False,
+    transaction_id: Annotated[UUID | None, Query(description="The alert for one payment")] = None,
 ) -> Page[AlertResponse]:
     """The review queue: HIGH severity first, then oldest first."""
-    filters = AlertFilters(status=status, severity=severity, assigned_to=user.id if mine else None)
+    filters = AlertFilters(
+        status=status,
+        severity=severity,
+        assigned_to=user.id if mine else None,
+        transaction_id=transaction_id,
+    )
     items, has_more = AlertService(db).list(filters, page=page, size=size)
     return Page[AlertResponse](
         items=[AlertResponse.model_validate(a) for a in items],

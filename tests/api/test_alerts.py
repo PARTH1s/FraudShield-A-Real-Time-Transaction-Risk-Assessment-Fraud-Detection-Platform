@@ -174,3 +174,15 @@ def test_audit_trail(client: TestClient, auth_header) -> None:
     assert resolved["changes"]["after"]["resolution"] == "CONFIRMED_FRAUD"
     assert resolved["changes"]["transaction"]["status_after"] == "CONFIRMED_FRAUD"
     assert resolved["changes"]["notes"] == "checked with the customer"
+
+
+def test_filter_alerts_by_transaction(client: TestClient, auth_header) -> None:
+    headers = auth_header()
+    _review(client, headers, customer="A")
+    wanted = _review(client, headers, customer="B")
+
+    resp = client.get(ALERTS, headers=headers, params={"transaction_id": wanted["transaction_id"]})
+    assert [a["transaction_id"] for a in resp.json()["items"]] == [wanted["transaction_id"]]
+
+    resp = client.get(ALERTS, headers=headers, params={"transaction_id": str(uuid.uuid4())})
+    assert resp.json()["items"] == []

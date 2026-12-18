@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from psycopg import Connection, sql
 
@@ -24,6 +25,7 @@ class AlertFilters:
     status: AlertStatus | None = None
     severity: AlertSeverity | None = None
     assigned_to: int | None = None
+    transaction_id: UUID | None = None  # the client's id, not our primary key
 
 
 class AlertRepository:
@@ -129,6 +131,9 @@ class AlertRepository:
         if filters.assigned_to is not None:
             conditions.append(sql.SQL("a.assigned_to = %(assigned_to)s"))
             params["assigned_to"] = filters.assigned_to
+        if filters.transaction_id is not None:
+            conditions.append(sql.SQL("t.transaction_id = %(transaction_id)s"))
+            params["transaction_id"] = filters.transaction_id
         where = sql.SQL("WHERE ") + sql.SQL(" AND ").join(conditions) if conditions else sql.SQL("")
         query = sql.SQL(
             "{select} {where} ORDER BY (a.severity = 'HIGH') DESC, a.created_at, a.id "
