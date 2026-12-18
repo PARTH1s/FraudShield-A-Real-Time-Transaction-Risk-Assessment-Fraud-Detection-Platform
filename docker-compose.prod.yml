@@ -1,0 +1,47 @@
+# Production overrides. See docs/deployment.md.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Only Caddy (HTTPS) is reachable from outside; everything else stays on the internal network.
+
+x-production: &production
+  APP_ENV: production          # refuses to start with the example secrets
+  ALLOW_REGISTRATION: "false"  # accounts come from scripts/create_admin.py
+
+services:
+  postgres:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  migrate:
+    environment: *production
+
+  api:
+    ports: !reset []
+    environment: *production
+
+  worker:
+    environment: *production
+
+  beat:
+    environment: *production
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env, e.g. fraudshield.example.com}
+    ports:
+      - "80:80"    # redirects to HTTPS, and used to get the certificate
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data  # certificates: keep this volume
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
